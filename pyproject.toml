@@ -20,7 +20,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "httpx"]
+# Local web UI (`karaoke ui`).
+ui = ["fastapi", "uvicorn", "python-multipart"]
 
 [project.scripts]
 karaoke = "karaoke.cli:cli"
@@ -31,3 +33,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["karaoke*"]
+
+[tool.setuptools.package-data]
+"karaoke.webui" = ["static/*"]

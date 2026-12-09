@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Karaoke video maker</title>
+<style>
+  :root {
+    --bg: #0a0d12; --panel: #11161d; --panel-2: #161c25; --line: #222a35;
+    --text: #e6edf3; --muted: #8b97a6; --faint: #5b6675;
+    --accent: #22d3ee; --accent-dim: #2c7f93; --accent-ink: #04212a;
+    --ok: #4ade80; --warn: #fbbf24; --bad: #f87171;
+    --radius: 10px;
+    font-family: ui-sans-serif, -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-size: 14px; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .app { display: grid; grid-template-columns: 270px 1fr; height: 100vh; }
+
+  /* sidebar */
+  aside { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .brand { padding: 18px 18px 14px; font-weight: 700; letter-spacing: .01em; display: flex; align-items: center; gap: 9px; }
+  .brand .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  .new-btn { margin: 0 14px 12px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--accent-dim); background: transparent; color: var(--accent); font-weight: 600; text-align: left; }
+  .new-btn:hover, .new-btn.active { background: rgba(34, 211, 238, .08); }
+  .songs { overflow-y: auto; padding: 0 8px 16px; flex: 1; }
+  .song { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 9px 10px; border-radius: 8px; }
+  .song:hover { background: var(--panel-2); }
+  .song.active { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
+  .song .t { display: flex; align-items: center; gap: 8px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .song .a { color: var(--muted); font-size: 12.5px; margin: 2px 0 0 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .state { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
+  .state.ready { background: var(--ok); }
+  .state.running, .state.queued { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  .state.error, .state.needs_lyrics { background: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .empty-list { color: var(--faint); padding: 8px 12px; font-size: 13px; }
+
+  /* main */
+  main { overflow-y: auto; min-width: 0; }
+  .wrap { max-width: 1240px; padding: 26px 30px 60px; }
+  h1 { font-size: 22px; margin: 0; }
+  h1 + .sub { color: var(--muted); margin-top: 3px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; margin-top: 18px; }
+  .row { display: flex; gap: 14px; }
+  .row > * { flex: 1; }
+  label.f { display: block; margin-bottom: 14px; }
+  label.f > span { display: block; color: var(--muted); font-size: 12.5px; margin-bottom: 6px; }
+  input[type=text], input[type=url], textarea { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; outline: none; }
+  input[type=text]:focus, input[type=url]:focus, textarea:focus { border-color: var(--accent-dim); }
+  textarea { resize: vertical; min-height: 180px; line-height: 1.5; }
+  .hint { color: var(--faint); font-size: 12.5px; margin-top: 6px; }
+  .seg { display: flex; width: fit-content; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 10px; }
+  .seg button { border: 0; background: transparent; padding: 6px 12px; color: var(--muted); }
+  .seg button.on { background: var(--panel-2); color: var(--text); }
+  .drop { display: block; border: 1px dashed var(--line); border-radius: 8px; padding: 16px; text-align: center; color: var(--muted); background: var(--bg); }
+  .drop.has { border-color: var(--accent-dim); color: var(--text); }
+  .drop input { display: none; }
+  .drop b { color: var(--accent); cursor: pointer; }
+  .btn { border: 1px solid var(--line); background: var(--panel-2); padding: 8px 14px; border-radius: 8px; font-weight: 600; }
+  .btn:hover { border-color: var(--faint); }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn:disabled { opacity: .45; cursor: default; filter: none; }
+  .btn.small { padding: 5px 10px; font-size: 12.5px; }
+  .actions { display: flex; gap: 10px; align-items: center; }
+  .err { color: var(--bad); }
+  details summary { cursor: pointer; color: var(--muted); }
+  details[open] summary { margin-bottom: 10px; }
+
+  /* progress */
+  .steps { display: flex; gap: 8px; }
+  .step { flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--bg); }
+  .step .n { font-weight: 600; display: flex; align-items: center; gap: 7px; }
+  .step .s { color: var(--faint); font-size: 12px; margin-top: 3px; }
+  .step.done .n::before { content: "✓"; color: var(--ok); }
+  .step.skipped .n::before { content: "✓"; color: var(--faint); }
+  .step.pending .n { color: var(--faint); }
+  .step.pending .n::before { content: "○"; }
+  .step.running { border-color: var(--accent-dim); }
+  .step.running .n::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: spin .8s linear infinite; }
+  .step.error { border-color: rgba(248, 113, 113, .5); }
+  .step.error .n::before { content: "!"; color: var(--bad); font-weight: 800; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .status-line { margin-top: 12px; color: var(--muted); }
+  .log { font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted); background: var(--bg); border-radius: 8px; padding: 10px 12px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
+
+  /* review */
+  .review { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr); gap: 18px; margin-top: 18px; align-items: start; }
+  .player { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; position: sticky; top: 16px; }
+  .player video { width: 100%; display: block; background: #000; aspect-ratio: 16 / 9; }
+  .player .bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; gap: 10px; }
+  .player .seg { margin: 0; }
+  .keys { color: var(--faint); font-size: 12px; }
+  .keys kbd { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
+  .lines-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; max-height: calc(100vh - 40px); position: sticky; top: 16px; }
+  .lines-head { padding: 12px 14px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .lines-head .left { display: flex; align-items: center; gap: 14px; }
+  .toggle { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); cursor: pointer; user-select: none; }
+  .toggle input { accent-color: var(--accent); }
+  .toggle.on { color: var(--accent); }
+  .lines { overflow-y: auto; padding: 6px; }
+  .ln { display: grid; grid-template-columns: 64px 1fr auto; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 7px; border: 1px solid transparent; }
+  .ln:hover { background: var(--panel-2); }
+  .ln.sel { border-color: var(--accent-dim); }
+  .ln.now .txt { color: var(--accent); }
+  .ln.wrap .txt { padding-left: 14px; color: var(--muted); }
+  .ln.edited .tm { color: var(--warn); }
+  .tm { font: 12.5px ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted); background: none; border: 0; text-align: left; padding: 0; }
+  .tm:hover { color: var(--text); }
+  .txt { cursor: pointer; line-height: 1.35; }
+  .ln .ops { display: flex; gap: 3px; opacity: 0; }
+  .ln:hover .ops, .ln.sel .ops { opacity: 1; }
+  .ops button { border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 2px 7px; font-size: 12px; color: var(--muted); }
+  .ops button:hover { color: var(--text); border-color: var(--faint); }
+  .pending-bar { padding: 8px 14px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .pending-bar .count { color: var(--warn); }
+  .done-card { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+  .done-card code { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); word-break: break-all; }
+  .placeholder { color: var(--faint); padding: 60px 0; text-align: center; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); padding: 10px 16px; border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
+  .toast.bad { border-color: rgba(248, 113, 113, .6); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand"><span class="dot"></span>Karaoke video maker</div>
+    <button class="new-btn" id="newBtn">+ New song</button>
+    <div class="songs" id="songs"></div>
+  </aside>
+  <main><div class="wrap" id="view"></div></main>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = t => { if (t == null) return ""; const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(2).padStart(5, "0")}`; };
+const secs = s => s == null ? "" : s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+
+let current = null;        // selected song name, or null for the new-song form
+let detail = null;         // last /api/songs/:name payload
+let edits = new Map();     // line index -> {start, snap}
+let selLine = 0;
+let tapMode = false;
+let videoKind = "review";
+let pollTimer = null;
+let lastVideoStamp = null;
+
+function toast(msg, bad = false) {
+  const t = $("#toast"); t.textContent = msg; t.className = "toast" + (bad ? " bad" : ""); t.hidden = false;
+  clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3500);
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+const postJSON = (path, body) => api(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body ?? {})});
+
+/* ---------- routing ---------- */
+function go(name) {
+  location.hash = name ? "#/song/" + encodeURIComponent(name) : "#/new";
+}
+function route() {
+  const m = location.hash.match(/^#\/song\/(.+)$/);
+  const name = m ? decodeURIComponent(m[1]) : null;
+  if (name !== current) { edits = new Map(); selLine = 0; tapMode = false; lastVideoStamp = null; videoKind = "review"; }
+  current = name;
+  $("#newBtn").classList.toggle("active", !name);
+  if (name) loadSong(true); else renderNew();
+  loadList();
+}
+window.addEventListener("hashchange", route);
+$("#newBtn").onclick = () => go(null);
+
+/* ---------- sidebar ---------- */
+async function loadList() {
+  let songs = [];
+  try { songs = await api("/api/songs"); } catch { return; }
+  const el = $("#songs");
+  if (!songs.length) { el.innerHTML = `<div class="empty-list">No songs yet.</div>`; return; }
+  el.innerHTML = songs.map(s => `
+    <button class="song ${s.name === current ? "active" : ""}" data-name="${esc(s.name)}" title="${esc(s.name)}">
+      <div class="t"><span class="state ${s.state}"></span>${esc(s.title || s.name)}</div>
+      <div class="a">${esc(s.artist || "")}</div>
+    </button>`).join("");
+  el.querySelectorAll(".song").forEach(b => b.onclick = () => go(b.dataset.name));
+}
+
+/* ---------- new song ---------- */
+function renderNew() {
+  clearTimeout(pollTimer);
+  $("#view").innerHTML = `
+    <h1>New song</h1>
+    <div class="sub" style="color:var(--muted);margin-top:3px">Audio and lyrics in, karaoke video out. Takes about 5 minutes.</div>
+    <form class="card" id="newForm" autocomplete="off">
+      <div class="row">
+        <label class="f"><span>Artist</span><input type="text" name="artist" required></label>
+        <label class="f"><span>Title</span><input type="text" name="title" required></label>
+      </div>
+      <div class="f">
+        <span style="display:block;color:var(--muted);font-size:12.5px;margin-bottom:6px">Audio</span>
+        <div class="seg" id="srcSeg"><button type="button" class="on" data-k="file">Audio file</button><button type="button" data-k="url">YouTube link</button></div>
+        <label class="drop" id="audioDrop"><input type="file" name="audio" accept="audio/*,video/mp4,.flac,.m4a,.opus"><span>Drop an audio file here or <b>choose one</b></span></label>
+        <input type="url" name="url" placeholder="https://www.youtube.com/watch?v=…" hidden>
+      </div>
+      <label class="f" style="margin-top:14px"><span>Lyrics</span>
+        <textarea name="lyrics" placeholder="One sung line per line. Blank lines between verses are fine.&#10;&#10;Leave empty to look them up online."></textarea>
+        <div class="hint">The tool times exactly the words you give it, so lyrics that match what's sung give the best result.</div>
+      </label>
+      <details style="margin-bottom:16px"><summary>Optional: use your own instrumental</summary>
+        <label class="drop" id="instDrop"><input type="file" name="instrumental" accept="audio/*,.flac,.m4a"><span>Drop the instrumental here or <b>choose one</b></span></label>
+        <div class="hint">Skips the AI vocal removal. Use it when you have the official instrumental; it sounds cleaner.</div>
+      </details>
+      <div class="actions"><button class="btn primary" type="submit" id="makeBtn">Make video</button><span class="err" id="formErr"></span></div>
+    </form>`;
+  const form = $("#newForm");
+  let src = "file";
+  $("#srcSeg").querySelectorAll("button").forEach(b => b.onclick = () => {
+    src = b.dataset.k;
+    $("#srcSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+    $("#audioDrop").hidden = src !== "file"; form.url.hidden = src !== "url";
+  });
+  for (const id of ["audioDrop", "instDrop"]) {
+    const drop = $("#" + id), input = drop.querySelector("input"), label = drop.querySelector("span");
+    const show = () => { const f = input.files[0]; drop.classList.toggle("has", !!f); if (f) label.textContent = f.name; };
+    input.onchange = show;
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add("has"); };
+    drop.ondragleave = () => drop.classList.toggle("has", !!input.files[0]);
+    drop.ondrop = e => { e.preventDefault(); input.files = e.dataTransfer.files; show(); };
+  }
+  form.onsubmit = async e => {
+    e.preventDefault();
+    $("#formErr").textContent = "";
+    const fd = new FormData();
+    fd.append("artist", form.artist.value); fd.append("title", form.title.value);
+    fd.append("lyrics", form.lyrics.value);
+    if (src === "file") {
+      if (!form.audio.files[0]) { $("#formErr").textContent = "Choose an audio file."; return; }
+      fd.append("audio", form.audio.files[0]);
+    } else {
+      if (!form.url.value.trim()) { $("#formErr").textContent = "Paste a YouTube link."; return; }
+      fd.append("url", form.url.value);
+    }
+    if (form.instrumental.files[0]) fd.append("instrumental", form.instrumental.files[0]);
+    $("#makeBtn").disabled = true; $("#makeBtn").textContent = "Uploading…";
+    try { const r = await api("/api/songs", {method: "POST", body: fd}); go(r.name); }
+    catch (err) { $("#formErr").textContent = err.message; $("#makeBtn").disabled = false; $("#makeBtn").textContent = "Make video"; }
+  };
+}
+
+/* ---------- song ---------- */
+async function loadSong(full) {
+  clearTimeout(pollTimer);
+  const name = current;
+  try { detail = await api("/api/songs/" + encodeURIComponent(name)); }
+  catch (e) { $("#view").innerHTML = `<div class="placeholder">${esc(e.message)}</div>`; return; }
+  if (name !== current) return;
+  const busy = detail.job && ["queued", "running"].includes(detail.job.status);
+  if (full) renderSong(); else updateSong();
+  pollTimer = setTimeout(() => loadSong(false), busy ? 1500 : 8000);
+}
+
+function renderSong() {
+  const d = detail;
+  $("#view").innerHTML = `
+    <h1>${esc(d.title || d.name)}</h1><div class="sub" style="color:var(--muted);margin-top:3px">${esc(d.artist || "")}</div>
+    <div id="progress"></div>
+    <div id="needLyrics"></div>
+    <div id="reviewArea"></div>
+    <div id="finish"></div>
+    <details class="card" id="lyricsBox"><summary>Edit lyrics</summary>
+      <textarea id="lyricsText"></textarea>
+      <div class="actions" style="margin-top:10px"><button class="btn" id="saveLyrics">Save lyrics and re-time</button><span class="hint" style="margin:0">Runs the lyric timing again (about 3–4 min), then re-renders. Your timing fixes are replaced.</span></div>
+    </details>`;
+  $("#lyricsText").value = d.lyrics;
+  $("#saveLyrics").onclick = () => saveLyrics($("#lyricsText").value);
+  updateSong();
+}
+
+function updateSong() {
+  const d = detail, job = d.job;
+  const busy = !!job && ["queued", "running"].includes(job.status);
+  // progress
+  const prog = $("#progress");
+  if (job) {
+    let line = "";
+    if (job.status === "queued") line = job.queue_position > 1 ? `Waiting: ${job.queue_position - 1} job(s) ahead.` : "Starting…";
+    else if (job.status === "running") { const s = job.steps.find(s => s.status === "running"); line = s ? `${s.label}…` : "Working…"; }
+    else if (job.status === "done") line = "Done.";
+    prog.innerHTML = `<div class="card"><h2>${busy ? "Working" : job.status === "done" ? "Finished" : "Stopped"}</h2>
+      <div class="steps">${job.steps.map(s => `<div class="step ${s.status}"><div class="n">${esc(s.label)}</div><div class="s">${s.status === "skipped" ? "already done" : s.seconds != null ? secs(s.seconds) : s.status === "running" ? "running" : ""}</div></div>`).join("")}</div>
+      <div class="status-line ${job.error ? "err" : ""}">${esc(job.error || line)}</div>
+      ${job.status === "error" ? `<div class="actions" style="margin-top:12px"><button class="btn" id="retry">Try again</button></div>` : ""}
+      ${job.log.length ? `<details style="margin-top:12px"><summary>Details</summary><div class="log">${esc(job.log.join("\n"))}</div></details>` : ""}
+    </div>`;
+    const r = $("#retry"); if (r) r.onclick = () => runAction("continue");
+  } else prog.innerHTML = "";
+
+  // lyrics needed
+  const nl = $("#needLyrics");
+  if (job && job.status === "needs_lyrics") {
+    if (!$("#pasteLyrics")) {
+      nl.innerHTML = `<div class="card"><h2>Lyrics</h2><textarea id="pasteLyrics" placeholder="Paste the lyrics, one sung line per line."></textarea>
+        <div class="actions" style="margin-top:10px"><button class="btn primary" id="contBtn">Continue</button></div></div>`;
+      $("#contBtn").onclick = () => saveLyrics($("#pasteLyrics").value);
+    }
+  } else nl.innerHTML = "";
+
+  // review area
+  // Hide the player while a job runs: a render rewrites the files underneath it.
+  const hasVideo = !busy && !!(d.videos.review || d.videos.karaoke);
+  const stamp = JSON.stringify(d.videos);
+  if (hasVideo && (stamp !== lastVideoStamp || !$("#video"))) {
+    lastVideoStamp = stamp;
+    renderReview();
+  } else if (!hasVideo) {
+    $("#reviewArea").innerHTML = ""; lastVideoStamp = null;
+  }
+  if ($("#saveEdits")) $("#saveEdits").disabled = busy || !edits.size;
+  if ($("#saveLyrics")) $("#saveLyrics").disabled = busy;
+
+  // finish
+  $("#finish").innerHTML = d.videos.karaoke && !busy ? `
+    <div class="card done-card"><div><h2 style="margin-bottom:6px">Finished video</h2>
+      <code>${esc(d.path)}/karaoke.mp4</code>
+      <div class="hint">Upload this file from the KaraokeTube admin page to fulfil the request.</div></div>
+      <button class="btn" id="reveal">Show in Finder</button></div>` : "";
+  const rv = $("#reveal"); if (rv) rv.onclick = () => postJSON(`/api/songs/${encodeURIComponent(d.name)}/reveal`);
+}
+
+/* ---------- review: video + lines ---------- */
+function renderReview() {
+  const d = detail;
+  const kinds = ["review", "karaoke"].filter(k => d.videos[k]);
+  const kind = kinds.includes(videoKind) ? videoKind : kinds[0];   // don't overwrite the choice
+  $("#reviewArea").innerHTML = `
+    <div class="review">
+      <div class="player">
+        <video id="video" controls preload="auto" src="/media/${encodeURIComponent(d.name)}/${kind}?v=${d.videos[kind]}"></video>
+        <div class="bar">
+          <div class="seg" id="vidSeg">
+            ${d.videos.review ? `<button class="${kind === "review" ? "on" : ""}" data-k="review">Review (with vocals)</button>` : ""}
+            ${d.videos.karaoke ? `<button class="${kind === "karaoke" ? "on" : ""}" data-k="karaoke">Karaoke</button>` : ""}
+          </div>
+          <div class="keys"><kbd>Space</kbd> play / tap &nbsp; <kbd>↑</kbd><kbd>↓</kbd> line &nbsp; <kbd>[</kbd><kbd>]</kbd> nudge</div>
+        </div>
+      </div>
+      <div class="lines-card">
+        <div class="lines-head">
+          <div class="left"><h2 style="margin:0">Lines</h2>
+            <label class="toggle ${tapMode ? "on" : ""}" id="tapLbl" title="While the video plays, press Space as each line starts"><input type="checkbox" id="tapChk" ${tapMode ? "checked" : ""}> Tap to time</label></div>
+          <div class="actions"><button class="btn small" id="discard">Discard</button><button class="btn small primary" id="saveEdits">Save and re-render</button></div>
+        </div>
+        <div class="pending-bar"><span id="pendingCount" class="hint" style="margin:0"></span></div>
+        <div class="lines" id="lines"></div>
+      </div>
+    </div>`;
+  $("#vidSeg").querySelectorAll("button").forEach(b => b.onclick = () => { videoKind = b.dataset.k; lastVideoStamp = null; renderReview(); });
+  $("#tapChk").onchange = e => { setTap(e.target.checked); };
+  $("#discard").onclick = () => { edits.clear(); drawLines(); };
+  $("#saveEdits").onclick = saveEdits;
+  const v = $("#video");
+  v.ontimeupdate = () => markNow(v.currentTime);
+  drawLines();
+}
+
+function setTap(on) {
+  tapMode = on;
+  if (on && videoKind !== "review" && detail.videos.review) { videoKind = "review"; lastVideoStamp = null; renderReview(); }
+  const l = $("#tapLbl"); if (l) l.classList.toggle("on", on);
+  if (on) toast("Tap mode: play the video and press Space as each line starts.");
+}
+
+const lineStart = ln => edits.has(ln.i) ? edits.get(ln.i).start : ln.start;
+
+function drawLines() {
+  const el = $("#lines"); if (!el) return;
+  const lines = detail.lines;
+  el.innerHTML = lines.map(ln => `
+    <div class="ln ${ln.wrap ? "wrap" : ""} ${edits.has(ln.i) ? "edited" : ""} ${ln.i === selLine ? "sel" : ""}" data-i="${ln.i}">
+      <button class="tm" title="Jump here">${fmt(lineStart(ln))}</button>
+      <div class="txt">${esc(ln.text)}</div>
+      <div class="ops"><button data-op="-" title="0.1 s earlier">−</button><button data-op="+" title="0.1 s later">+</button><button data-op="here" title="Start this line at the current video time">⏱ here</button></div>
+    </div>`).join("");
+  el.querySelectorAll(".ln").forEach(row => {
+    const i = +row.dataset.i;
+    row.querySelector(".tm").onclick = () => { select(i); seek(lineStart(lines[i]) - 0.6); };
+    row.querySelector(".txt").onclick = () => select(i);
+    row.querySelectorAll(".ops button").forEach(b => b.onclick = ev => {
+      ev.stopPropagation(); select(i);
+      if (b.dataset.op === "here") setStart(i, videoTime(), true);
+      else nudge(i, b.dataset.op === "+" ? 0.1 : -0.1);
+    });
+  });
+  const n = edits.size;
+  $("#pendingCount").innerHTML = n ? `<span class="count">${n} line${n > 1 ? "s" : ""} changed</span>` : "Click a time to jump. Fix a line with −, + or ⏱.";
+  const busy = detail.job && ["queued", "running"].includes(detail.job.status);
+  $("#saveEdits").disabled = busy || !n;
+  $("#discard").disabled = !n;
+  const v = $("#video"); if (v) markNow(v.currentTime);
+}
+
+function videoTime() { const v = $("#video"); return v ? v.currentTime : 0; }
+function seek(t) { const v = $("#video"); if (v) { v.currentTime = Math.max(0, t); } }
+function select(i, scroll) {
+  selLine = Math.max(0, Math.min(detail.lines.length - 1, i));
+  document.querySelectorAll(".ln").forEach(r => r.classList.toggle("sel", +r.dataset.i === selLine));
+  if (scroll) document.querySelector(`.ln[data-i="${selLine}"]`)?.scrollIntoView({block: "nearest"});
+}
+function setStart(i, t, snap) {
+  edits.set(i, {start: Math.max(0, +t.toFixed(3)), snap});
+  drawLines();
+}
+function nudge(i, delta) {
+  const ln = detail.lines[i];
+  setStart(i, lineStart(ln) + delta, false);
+}
+function markNow(t) {
+  if (videoKind !== "review") return;
+  let now = -1;
+  detail.lines.forEach((ln, i) => { if (lineStart(ln) <= t + 0.05) now = i; });
+  document.querySelectorAll(".ln").forEach(r => r.classList.toggle("now", +r.dataset.i === now));
+}
+
+async function saveEdits() {
+  const body = {edits: [...edits].map(([line, e]) => ({line, start: e.start, snap: e.snap})), render: true};
+  try {
+    await postJSON(`/api/songs/${encodeURIComponent(current)}/timing`, body);
+    edits.clear(); toast("Saved. Re-rendering…"); loadSong(true);
+  } catch (e) { toast(e.message, true); }
+}
+async function saveLyrics(text) {
+  if (!text.trim()) { toast("The lyrics are empty.", true); return; }
+  try { await postJSON(`/api/songs/${encodeURIComponent(current)}/lyrics`, {lyrics: text}); edits.clear(); loadSong(true); }
+  catch (e) { toast(e.message, true); }
+}
+async function runAction(action) {
+  try { await postJSON(`/api/songs/${encodeURIComponent(current)}/${action}`); loadSong(true); }
+  catch (e) { toast(e.message, true); }
+}
+
+/* ---------- keyboard ---------- */
+document.addEventListener("keydown", e => {
+  if (!detail || !$("#video")) return;
+  if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+  const v = $("#video");
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (tapMode && !v.paused) { setStart(selLine, v.currentTime, true); select(selLine + 1, true); }
+    else v.paused ? v.play() : v.pause();
+  } else if (e.key === "ArrowDown") { e.preventDefault(); select(selLine + 1, true); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); select(selLine - 1, true); }
+  else if (e.key === "[") nudge(selLine, -0.1);
+  else if (e.key === "]") nudge(selLine, 0.1);
+});
+
+route();
+</script>
+</body>
+</html>

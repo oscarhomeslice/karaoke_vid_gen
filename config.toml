@@ -14,7 +14,7 @@ wait_min_gap_seconds = 10.0
 wait_bar_end_seconds = 1.0      # bar fills until this long before the next line
 wait_highlight_seconds = 3.0    # next line highlights this long before it starts
 # Which outputs to render: both | karaoke | review (review = full-audio copy only).
-mode = "review"
+mode = "both"
 # Video encoder: auto (NVENC if available, else libx264) | nvenc | libx264.
 video_codec = "auto"
 nvenc_cq = 23          # NVENC quality (lower = better/bigger), ~ x264 crf 23
@@ -34,7 +34,7 @@ progress_outline_color = "#22D3EE"  # cyan — matches the fill sweep
 # count-in but no instrumental-break wait bar).
 count_in = true
 count_in_min_gap_seconds = 5.0
-font_file = ""    # explicit TTF path; "" = auto (Segoe UI Bold -> Arial -> default)
+font_file = "/System/Library/Fonts/Supplemental/Arial Bold.ttf"    # explicit TTF path; "" = auto (Segoe UI Bold -> Arial -> default)
 jobs = 0          # draw workers: 0 = all cores, 1 = serial
 # Fraction of frame width a lyric line may use before it's flagged too-wide and
 # `split` wraps it (shared by the preflight check and auto-split). 1.0 = exactly
@@ -61,7 +61,7 @@ realign_search_margin_seconds = 1.0
 
 [models]
 demucs_model = "htdemucs"
-device = "cuda"
+device = "cpu"
 # aligner: "whisper" (Whisper ASR + reconciliation, robust on choruses) or "mms" (single-pass CTC)
 aligner = "whisper"
 whisper_model = "medium"

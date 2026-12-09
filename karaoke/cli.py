@@ -529,5 +529,31 @@ def split(song, songs_dir, config, force):
         raise click.ClickException(str(e))
 
 
+@cli.command()
+@click.option("--songs-dir", default=None,
+              help="songs directory [default: [paths].songs_dir in config, or 'songs']")
+@click.option("--config", default="config.toml", show_default=True)
+@click.option("--port", default=8765, show_default=True)
+@click.option("--no-browser", is_flag=True, default=False, help="don't open a browser tab")
+def ui(songs_dir, config, port, no_browser):
+    """Open the local web UI (http://127.0.0.1:PORT): make a video from audio +
+    lyrics, watch progress, and fix line timing in the browser."""
+    try:
+        import uvicorn
+        from karaoke.webui.server import create_app
+    except ImportError:
+        raise click.ClickException(
+            'the web UI needs extra packages: pip install -e ".[ui]"')
+    cfg = Config.load(Path(config))
+    root = Path(songs_dir if songs_dir is not None else cfg.paths.songs_dir)
+    app = create_app(cfg, root)
+    url = f"http://127.0.0.1:{port}"
+    click.echo(f"[ui] {url}  (songs in {root.resolve()}; Ctrl+C to stop)")
+    if not no_browser:
+        import threading, webbrowser
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+
+
 if __name__ == "__main__":
     cli()

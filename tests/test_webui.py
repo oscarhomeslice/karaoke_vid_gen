@@ -1,0 +1,135 @@
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from karaoke.config import Config  # noqa: E402
+from karaoke.timing import Line, Timing, Word  # noqa: E402
+from karaoke.webui import jobs  # noqa: E402
+from karaoke.webui.server import Edit, apply_timing_edits, create_app  # noqa: E402
+
+
+def _timing():
+    return Timing(lines=[
+        Line(words=[Word("hola", 1.0, 1.4), Word("chata", 1.5, 2.0)]),
+        Line(words=[Word("como", 3.0, 3.3), Word("estas", 3.4, 4.0)]),
+    ])
+
+
+def test_folder_name_strips_unsafe_characters():
+    assert jobs.folder_name(" Celtas Cortos ", "20 de abril / 90?") == "Celtas Cortos - 20 de abril 90"
+
+
+def test_folder_name_requires_both_parts():
+    with pytest.raises(ValueError):
+        jobs.folder_name("", "Title")
+    with pytest.raises(ValueError):
+        jobs.folder_name("Artist", " ? ")
+
+
+@pytest.mark.parametrize("name", ["..", "../x", "a/b", "", " pad", "x\\y"])
+def test_resolve_song_rejects_escaping_names(tmp_path, name):
+    with pytest.raises(ValueError):
+        jobs.resolve_song(tmp_path, name)
+
+
+def test_resolve_song_stays_inside_songs_dir(tmp_path):
+    sp = jobs.resolve_song(tmp_path, "Artist - Title")
+    assert sp.root.parent == tmp_path.resolve()
+
+
+def test_apply_timing_edits_shifts_whole_line_without_snap(tmp_path):
+    out = apply_timing_edits(_timing(), [Edit(line=1, start=2.5)], tmp_path / "none.flac")
+    assert [w.start for w in out.lines[1].words] == pytest.approx([2.5, 2.9])
+    assert out.lines[1].words[-1].end == pytest.approx(3.5)
+    assert out.lines[0].words[0].start == 1.0          # other lines untouched
+
+
+def test_apply_timing_edits_rejects_unknown_line(tmp_path):
+    with pytest.raises(ValueError):
+        apply_timing_edits(_timing(), [Edit(line=9, start=1.0)], tmp_path / "none.flac")
+
+
+@pytest.fixture
+def client(tmp_path):
+    song = tmp_path / "Celtas Cortos - 20 de abril"
+    song.mkdir()
+    (song / "timing.json").write_text(_timing().to_json(), encoding="utf-8")
+    (song / "lyrics.txt").write_text("hola chata\ncomo estas\n", encoding="utf-8")
+    app = create_app(Config(), tmp_path, start_worker=False)
+    return TestClient(app), app, song
+
+
+def test_list_and_detail(client):
+    c, _, _ = client
+    rows = c.get("/api/songs").json()
+    assert [r["name"] for r in rows] == ["Celtas Cortos - 20 de abril"]
+    assert rows[0]["state"] == "incomplete"
+    d = c.get("/api/songs/Celtas Cortos - 20 de abril").json()
+    assert d["artist"] == "Celtas Cortos" and d["title"] == "20 de abril"
+    assert [ln["text"] for ln in d["lines"]] == ["hola chata", "como estas"]
+    assert d["videos"] == {}
+
+
+def test_unknown_and_escaping_song_are_404(client):
+    c, _, _ = client
+    assert c.get("/api/songs/nope").status_code == 404
+    assert c.get("/api/songs/..%2F..").status_code == 404
+    assert c.get("/media/Celtas Cortos - 20 de abril/karaoke").status_code == 404
+    assert c.get("/media/Celtas Cortos - 20 de abril/song.flac").status_code == 404
+
+
+def test_save_timing_writes_backup_and_queues_render(client):
+    c, app, song = client
+    r = c.post("/api/songs/Celtas Cortos - 20 de abril/timing",
+               json={"edits": [{"line": 0, "start": 0.5}], "render": True})
+    assert r.status_code == 200
+    saved = Timing.from_json((song / "timing.json").read_text(encoding="utf-8"))
+    assert saved.lines[0].words[0].start == pytest.approx(0.5)
+    assert (song / "timing.json.bak").exists()
+    job = app.state.runner.latest_job(song.name)
+    assert job.kind == "render" and job.status == "queued"
+    # a second edit while that job waits is refused
+    r2 = c.post("/api/songs/Celtas Cortos - 20 de abril/timing",
+                json={"edits": [{"line": 0, "start": 0.7}]})
+    assert r2.status_code == 409
+
+
+def test_create_song_needs_audio_or_link(client):
+    c, _, _ = client
+    r = c.post("/api/songs", data={"artist": "A", "title": "B"})
+    assert r.status_code == 400
+
+
+def test_create_song_from_link_stores_lyrics_and_queues_full_job(client, tmp_path):
+    c, app, _ = client
+    r = c.post("/api/songs", data={"artist": "Die Ärzte", "title": "Schrei nach Liebe",
+                                   "url": "https://youtu.be/x", "lyrics": "Du bist wirklich saudumm\n"})
+    assert r.status_code == 200
+    name = r.json()["name"]
+    assert name == "Die Ärzte - Schrei nach Liebe"
+    assert (tmp_path / name / "lyrics.txt").read_text(encoding="utf-8").startswith("Du bist")
+    job = app.state.runner.latest_job(name)
+    assert job.kind == "full" and job.params["source"] == "https://youtu.be/x"
+
+
+def test_create_song_rejects_non_audio_upload(client):
+    c, _, _ = client
+    r = c.post("/api/songs", data={"artist": "A", "title": "B"},
+               files={"audio": ("notes.txt", b"hi", "text/plain")})
+    assert r.status_code == 400
+
+
+def test_runner_reports_needs_lyrics(tmp_path, monkeypatch):
+    runner = jobs.JobRunner(Config(), tmp_path)
+    (tmp_path / "A - B").mkdir()
+    (tmp_path / "A - B" / "song.flac").write_bytes(b"x")
+    (tmp_path / "A - B" / "instrumental.flac").write_bytes(b"x")
+    (tmp_path / "A - B" / "vocals.flac").write_bytes(b"x")
+    monkeypatch.setattr(jobs.pipeline, "resolve_song_meta", lambda sp, o: None)
+    monkeypatch.setattr(jobs.pipeline, "run_lyrics", lambda sp, meta: None)
+    job = runner.submit("A - B", "full")
+    runner.run(job)
+    assert job.status == "needs_lyrics"
+    assert [s.status for s in job.steps[:2]] == ["skipped", "skipped"]
+    assert job.steps[2].status == "error"

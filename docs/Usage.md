@@ -189,6 +189,32 @@ cached, so re-running resumes where you left off.
 
 ---
 
+## `ui` — the local web page
+
+```bash
+pip install -e ".[ui]"     # once: FastAPI + Uvicorn
+karaoke ui                 # opens http://127.0.0.1:8765
+```
+
+A browser front end for the same pipeline, on this machine only (it binds to
+127.0.0.1). **New song** takes artist, title, an audio file or YouTube link,
+optional lyrics (pasted lyrics are used as-is; empty means look them up) and an
+optional instrumental. Jobs run one at a time and show each stage with its wall
+time. Over-wide lines are wrapped automatically before rendering, and the outro
+is always kept.
+
+On a finished song, the review video sits next to the list of lines. Click a
+time to jump there; per line, **−**/**+** move it 0.1 s and **⏱ here** starts it
+at the current video time, snapped to the nearest vocal onset like
+`nudge --shift`. With **Tap to time** on, press Space while the video plays to
+set each line in turn. **Save and re-render** writes `timing.json` (backup in
+`timing.json.bak`) and renders again. **Edit lyrics** re-runs `align` and
+replaces hand fixes. Keys: Space play/tap, ↑/↓ select line, `[`/`]` nudge.
+
+Options: `--port`, `--no-browser`, `--songs-dir`, `--config`.
+
+---
+
 ## `all` — run the whole pipeline
 
 Runs acquire → lyrics → separate → align → render in one pass and ends with an
