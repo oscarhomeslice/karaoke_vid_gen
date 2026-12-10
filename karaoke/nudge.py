@@ -25,6 +25,51 @@ def shift_line(timing: Timing, line_idx: int, new_start: float) -> Timing:
     return Timing(lines=lines)
 
 
+# A squeezed line keeps at least this much time, or the move is refused.
+MIN_SQUEEZED_LINE_SECONDS = 0.3
+
+
+def _is_marked(line: Line) -> bool:
+    return line.words[0].end <= 0
+
+
+def squeeze_line(line: Line, cut: float) -> Line:
+    """Compress a line in time so its lead words end by ``cut``, keeping its start
+    and its internal rhythm (every time after the start is scaled toward it).
+    Raises ValueError when that would leave the line too short to sing."""
+    s0, end = line.start, line.end
+    if end <= cut or _is_marked(line):
+        return line
+    if cut - s0 < MIN_SQUEEZED_LINE_SECONDS:
+        raise ValueError(f"no room left for '{line.text}' before {cut:.2f}s")
+    k = (cut - s0) / (end - s0)
+    scale = lambda t: s0 + (t - s0) * k if t > s0 else t
+    return Line(words=[w.retimed(scale(w.start), scale(w.end)) for w in line.words],
+                wrap=line.wrap)
+
+
+def fit_neighbours(timing: Timing, moved: List[int]) -> Timing:
+    """After moving the given lines, squeeze whichever line now overlaps the next
+    one (the line before a line moved earlier, or a moved line that now runs into
+    the line after it), so the render's line-order check passes. Raises
+    ValueError when a line was moved so far that it can't fit."""
+    lines = list(timing.lines)
+    for i in sorted(set(moved)):
+        if _is_marked(lines[i]):
+            continue
+        for a in (i - 1, i):
+            b = a + 1
+            if a < 0 or b >= len(lines) or _is_marked(lines[b]):
+                continue
+            try:
+                lines[a] = squeeze_line(lines[a], lines[b].start)
+            except ValueError:
+                raise ValueError(
+                    f"'{lines[b].text}' would start before '{lines[a].text}' has "
+                    f"room to be sung; move it later, or move the earlier line first")
+    return Timing(lines=lines)
+
+
 def copy_line_timing(timing: Timing, src_idx: int, dst_idx: int,
                      start: float) -> Timing:
     """Copy the source line's per-word offsets onto the destination line, anchored

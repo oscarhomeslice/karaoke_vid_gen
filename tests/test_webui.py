@@ -133,3 +133,55 @@ def test_runner_reports_needs_lyrics(tmp_path, monkeypatch):
     assert job.status == "needs_lyrics"
     assert [s.status for s in job.steps[:2]] == ["skipped", "skipped"]
     assert job.steps[2].status == "error"
+
+
+def test_moving_a_line_earlier_squeezes_the_line_before(tmp_path):
+    # line 1 moved to 1.8 s overlaps line 0 (ends 2.0): line 0 is compressed to fit
+    out = apply_timing_edits(_timing(), [Edit(line=1, start=1.8)], tmp_path / "none.flac")
+    assert out.lines[0].start == pytest.approx(1.0)
+    assert out.lines[0].end == pytest.approx(1.8)
+    assert out.lines[1].start == pytest.approx(1.8)
+
+
+def test_moving_a_line_later_squeezes_itself_before_the_next(tmp_path):
+    t = Timing(lines=_timing().lines + [Line(words=[Word("bien", 5.0, 5.5)])])
+    out = apply_timing_edits(t, [Edit(line=1, start=4.0)], tmp_path / "none.flac")
+    assert out.lines[1].start == pytest.approx(4.0)
+    assert out.lines[1].end == pytest.approx(5.0)
+
+
+def test_moving_a_line_before_the_previous_one_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        apply_timing_edits(_timing(), [Edit(line=1, start=1.1)], tmp_path / "none.flac")
+
+
+def test_save_timing_refuses_overlap_without_writing(client):
+    c, app, song = client
+    before = (song / "timing.json").read_text(encoding="utf-8")
+    r = c.post("/api/songs/Celtas Cortos - 20 de abril/timing",
+               json={"edits": [{"line": 1, "start": 0.5}], "render": True})
+    assert r.status_code == 400
+    assert (song / "timing.json").read_text(encoding="utf-8") == before
+    assert not (song / "timing.json.bak").exists()
+
+
+def test_themes_listed_with_default_first(client):
+    c, app, song = client
+    names = [t["name"] for t in c.get("/api/themes").json()]
+    assert names[0] == "default" and "neon" in names
+
+
+def test_set_theme_writes_file_and_queues_render(client):
+    c, app, song = client
+    r = c.post("/api/songs/Celtas Cortos - 20 de abril/theme", json={"theme": "neon"})
+    assert r.status_code == 200 and r.json()["render"] is True
+    assert (song / "theme.txt").read_text().strip() == "neon"
+    assert c.get("/api/songs/Celtas Cortos - 20 de abril").json()["theme"] == "neon"
+    job = app.state.runner.latest_job("Celtas Cortos - 20 de abril")
+    assert job.kind == "render"
+
+
+def test_set_unknown_theme_is_400(client):
+    c, app, song = client
+    r = c.post("/api/songs/Celtas Cortos - 20 de abril/theme", json={"theme": "nope"})
+    assert r.status_code == 400

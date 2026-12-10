@@ -123,6 +123,14 @@
   .placeholder { color: var(--faint); padding: 60px 0; text-align: center; }
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); padding: 10px 16px; border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
   .toast.bad { border-color: rgba(248, 113, 113, .6); }
+  /* themes */
+  .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; }
+  .theme { border: 1px solid var(--line); border-radius: 8px; padding: 0; overflow: hidden; background: transparent; text-align: left; }
+  .theme:hover { border-color: var(--faint); }
+  .theme.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .theme .pv { aspect-ratio: 16 / 9; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px; font-weight: 700; font-size: 12px; }
+  .theme .nm { padding: 6px 9px; font-size: 12.5px; color: var(--muted); }
+  .theme.on .nm { color: var(--text); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -151,10 +159,34 @@ let tapMode = false;
 let videoKind = "review";
 let pollTimer = null;
 let lastVideoStamp = null;
+let themeList = null;      // /api/themes, fetched once
+let pickedTheme = null;    // theme tile selected on the song page
+
+async function getThemes() {
+  if (!themeList) { try { themeList = await api("/api/themes"); } catch { themeList = []; } }
+  return themeList;
+}
+function themeTiles(selected) {
+  return (themeList || []).map(t => { const c = t.colors; return `
+    <button type="button" class="theme ${t.name === selected ? "on" : ""}" data-theme="${esc(t.name)}">
+      <div class="pv" style="background:${esc(c.background)}">
+        <div style="color:${esc(c.past_color)}">the line before</div>
+        <div><span style="color:${esc(c.fill_color)}">sing a</span><span style="color:${esc(c.base_color)}">long now</span></div>
+        <div style="color:${esc(c.upcoming_color)}">the next line</div>
+      </div>
+      <div class="nm">${esc(t.label)}</div>
+    </button>`; }).join("");
+}
+function wireTiles(root, onPick) {
+  root.querySelectorAll(".theme").forEach(b => b.onclick = () => {
+    root.querySelectorAll(".theme").forEach(x => x.classList.toggle("on", x === b));
+    onPick(b.dataset.theme);
+  });
+}
 
 function toast(msg, bad = false) {
   const t = $("#toast"); t.textContent = msg; t.className = "toast" + (bad ? " bad" : ""); t.hidden = false;
-  clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3500);
+  clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, bad ? 9000 : 3500);
 }
 
 async function api(path, opts = {}) {
@@ -219,6 +251,8 @@ function renderNew() {
         <textarea name="lyrics" placeholder="One sung line per line. Blank lines between verses are fine.&#10;&#10;Leave empty to look them up online."></textarea>
         <div class="hint">The tool times exactly the words you give it, so lyrics that match what's sung give the best result.</div>
       </label>
+      <div class="f"><span style="display:block;color:var(--muted);font-size:12.5px;margin-bottom:6px">Look</span>
+        <div class="themes" id="newThemes"></div></div>
       <details style="margin-bottom:16px"><summary>Optional: use your own instrumental</summary>
         <label class="drop" id="instDrop"><input type="file" name="instrumental" accept="audio/*,.flac,.m4a"><span>Drop the instrumental here or <b>choose one</b></span></label>
         <div class="hint">Skips the AI vocal removal. Use it when you have the official instrumental; it sounds cleaner.</div>
@@ -226,7 +260,11 @@ function renderNew() {
       <div class="actions"><button class="btn primary" type="submit" id="makeBtn">Make video</button><span class="err" id="formErr"></span></div>
     </form>`;
   const form = $("#newForm");
-  let src = "file";
+  let src = "file", theme = "default";
+  getThemes().then(() => {
+    const el = $("#newThemes"); if (!el) return;
+    el.innerHTML = themeTiles(theme); wireTiles(el, k => theme = k);
+  });
   $("#srcSeg").querySelectorAll("button").forEach(b => b.onclick = () => {
     src = b.dataset.k;
     $("#srcSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
@@ -246,6 +284,7 @@ function renderNew() {
     const fd = new FormData();
     fd.append("artist", form.artist.value); fd.append("title", form.title.value);
     fd.append("lyrics", form.lyrics.value);
+    fd.append("theme", theme);
     if (src === "file") {
       if (!form.audio.files[0]) { $("#formErr").textContent = "Choose an audio file."; return; }
       fd.append("audio", form.audio.files[0]);
@@ -280,12 +319,22 @@ function renderSong() {
     <div id="needLyrics"></div>
     <div id="reviewArea"></div>
     <div id="finish"></div>
+    <div class="card" id="lookCard"><h2>Look</h2><div class="themes" id="songThemes"></div>
+      <div class="actions" style="margin-top:12px"><button class="btn" id="applyTheme">Apply and re-render</button><span class="hint" id="themeHint" style="margin:0"></span></div></div>
     <details class="card" id="lyricsBox"><summary>Edit lyrics</summary>
       <textarea id="lyricsText"></textarea>
       <div class="actions" style="margin-top:10px"><button class="btn" id="saveLyrics">Save lyrics and re-time</button><span class="hint" style="margin:0">Runs the lyric timing again (about 3–4 min), then re-renders. Your timing fixes are replaced.</span></div>
     </details>`;
   $("#lyricsText").value = d.lyrics;
   $("#saveLyrics").onclick = () => saveLyrics($("#lyricsText").value);
+  pickedTheme = d.theme;
+  getThemes().then(() => {
+    const el = $("#songThemes"); if (!el) return;
+    el.innerHTML = themeTiles(pickedTheme);
+    wireTiles(el, k => { pickedTheme = k; updateThemeBtn(); });
+    updateThemeBtn();
+  });
+  $("#applyTheme").onclick = applyTheme;
   updateSong();
 }
 
@@ -330,6 +379,7 @@ function updateSong() {
   }
   if ($("#saveEdits")) $("#saveEdits").disabled = busy || !edits.size;
   if ($("#saveLyrics")) $("#saveLyrics").disabled = busy;
+  updateThemeBtn();
 
   // finish
   $("#finish").innerHTML = d.videos.karaoke && !busy ? `
@@ -439,6 +489,20 @@ async function saveEdits() {
   try {
     await postJSON(`/api/songs/${encodeURIComponent(current)}/timing`, body);
     edits.clear(); toast("Saved. Re-rendering…"); loadSong(true);
+  } catch (e) { toast(e.message, true); }
+}
+function updateThemeBtn() {
+  const b = $("#applyTheme"); if (!b || !detail) return;
+  const busy = detail.job && ["queued", "running"].includes(detail.job.status);
+  const changed = pickedTheme && pickedTheme !== detail.theme;
+  b.disabled = busy || !changed;
+  const h = $("#themeHint");
+  if (h) h.textContent = busy ? "Wait for the current job to finish." : changed ? "Re-renders the video in the new colors (about a minute)." : "";
+}
+async function applyTheme() {
+  try {
+    await postJSON(`/api/songs/${encodeURIComponent(current)}/theme`, {theme: pickedTheme, render: true});
+    toast("Theme saved. Re-rendering…"); loadSong(true);
   } catch (e) { toast(e.message, true); }
 }
 async function saveLyrics(text) {

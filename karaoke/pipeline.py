@@ -170,6 +170,9 @@ def run_render(sp: SongPaths, cfg: Config, force=False, full=False, tail=None,
     from karaoke.timing import Timing
     from karaoke.fill import lead_in_seconds, shift_all
     from karaoke.metadata import parse_folder_name
+    from karaoke import themes
+
+    cfg = themes.for_song(sp, cfg)     # the song's colour theme (theme.txt), if any
 
     # Defaults reproduce normal behavior; the `ab` command overrides these to
     # render a labeled timing (e.g. timing.whisper.json) to a labeled output

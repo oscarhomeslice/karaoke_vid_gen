@@ -4,7 +4,7 @@ width = 1920
 height = 1080
 fps = 30
 font_size = 48
-lines_per_page = 6
+lines_per_page = 4
 # Per-word fill: the colour each letter sweeps to as it is sung (the "fill").
 fill_color = "#22D3EE"          # bright cyan — the active fill sweep
 past_color = "#2C7F93"          # darker cyan — already-sung lines

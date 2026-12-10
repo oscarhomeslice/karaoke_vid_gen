@@ -42,6 +42,9 @@ class SongPaths:
         return self.root / f"karaoke.{model}.mp4"
 
     @property
+    def theme_txt(self) -> Path: return self.root / "theme.txt"
+
+    @property
     def history_csv(self) -> Path: return self.root / "history.csv"
 
     @property

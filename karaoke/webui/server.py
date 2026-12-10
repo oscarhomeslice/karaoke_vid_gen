@@ -14,6 +14,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from karaoke import themes
 from karaoke.config import Config
 from karaoke.metadata import parse_folder_name
 from karaoke.paths import SongPaths
@@ -34,6 +35,11 @@ class Edit(BaseModel):
     line: int
     start: float
     snap: bool = False
+
+
+class ThemeIn(BaseModel):
+    theme: str
+    render: bool = True
 
 
 class TimingIn(BaseModel):
@@ -82,7 +88,19 @@ def apply_timing_edits(timing: Timing, edits: List[Edit], vocals: Path) -> Timin
                                            snap=True)
         else:
             timing = nudge_mod.shift_line(timing, e.line, start)
-    return timing
+    # A line moved earlier would otherwise overlap the one before it (or one
+    # moved later the one after), which the render refuses: squeeze to fit.
+    return nudge_mod.fit_neighbours(timing, [e.line for e in edits])
+
+
+def order_errors(timing: Timing) -> List[str]:
+    """The render's own line-order/shape errors for this timing, checked before
+    saving so a bad save can't leave the song unrenderable."""
+    import json
+    from karaoke import preflight
+    return [f.message for f in preflight.check_timing_semantics(
+                json.loads(timing.to_json()), [])
+            if f.severity == preflight.ERROR]
 
 
 def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> FastAPI:
@@ -113,6 +131,10 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
     def index():
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/api/themes")
+    def list_themes():
+        return themes.catalogue(cfg)
+
     @app.get("/api/songs")
     def list_songs():
         rows = [_song_summary(SongPaths(root=p), runner)
@@ -123,6 +145,7 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
     @app.post("/api/songs")
     def create_song(artist: str = Form(...), title: str = Form(...),
                     url: str = Form(""), lyrics: str = Form(""),
+                    theme: str = Form(themes.DEFAULT),
                     audio: Optional[UploadFile] = File(None),
                     instrumental: Optional[UploadFile] = File(None)):
         try:
@@ -135,7 +158,10 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
         has_audio = audio is not None and bool(audio.filename)
         if not has_audio and not url.strip():
             raise HTTPException(400, "add an audio file or a YouTube link")
+        if not themes.is_known(theme):
+            raise HTTPException(400, f"unknown theme '{theme}'")
         sp.ensure()
+        themes.write(sp, theme)
         params = {}
         upload_dir = sp.root / "_upload"
         params["source"] = (str(_save_upload(audio, upload_dir, "audio")) if has_audio
@@ -175,6 +201,7 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
             "lyrics": (sp.lyrics_txt.read_text(encoding="utf-8")
                        if sp.lyrics_txt.exists() else ""),
             "lines": lines,
+            "theme": themes.read(sp),
             "videos": videos,
             "job": job.to_dict(runner.queue_position(job)) if job else None,
         }
@@ -211,11 +238,27 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
             timing = apply_timing_edits(Timing.from_json(original), body.edits, sp.vocals)
         except ValueError as e:
             raise HTTPException(400, str(e))
+        problems = order_errors(timing)
+        if problems:
+            raise HTTPException(400, "Not saved: " + "; ".join(problems))
         sp.timing_json.with_suffix(".json.bak").write_text(original, encoding="utf-8")
         sp.timing_json.write_text(timing.to_json(), encoding="utf-8")
         if body.render:
             submit(name, "render")
         return {"ok": True}
+
+    @app.post("/api/songs/{name}/theme")
+    def set_theme(name: str, body: ThemeIn):
+        sp = song_or_404(name)
+        if not themes.is_known(body.theme):
+            raise HTTPException(400, f"unknown theme '{body.theme}'")
+        if runner.active_job(name):
+            raise HTTPException(409, "wait for the current job to finish")
+        themes.write(sp, body.theme)
+        rendered = body.render and sp.timing_json.exists()
+        if rendered:
+            submit(name, "render")
+        return {"ok": True, "render": rendered}
 
     @app.post("/api/songs/{name}/render")
     def render(name: str):
