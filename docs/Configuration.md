@@ -98,6 +98,9 @@ defaults are tuned (see [Models](Models.md#whisper-parameters) for the reasoning
 | Key | Default | Description |
 |-----|---------|--------------|
 | `demucs_model` | `htdemucs` | Source-separation model. Changeable to other Demucs variants in principle, but only `htdemucs` is tested/supported here. |
+| `separation` | `demucs` | `demucs` (all vocals removed, chorus included) \| `lead_backing` (backing vocals kept in the instrumental, alignment on the lead only; needs `pip install -e ".[lead]"`). See [Models](Models.md#lead--backing-split). Re-run `separate --force` after changing it. |
+| `karaoke_model` | `mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt` | audio-separator model for the lead/backing pass. |
+| `separator_model_dir` | `""` | Where that model's weights are kept (`""` = `~/.cache/audio-separator-models`). |
 | `device` | `cuda` | Compute device: `cuda` (GPU) or `cpu` (works, but much slower for separation and alignment). |
 | `aligner` | `whisper` | `whisper` (Whisper ASR + reconciliation against the known lyrics) \| `mms` (single-pass CTC forced alignment, `MMS_FA`; `torchaudio` is also accepted as an alias). |
 | `whisper_model` | `medium` | Whisper size (see [Models](Models.md#whisper-parameters)). |

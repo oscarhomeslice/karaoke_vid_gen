@@ -1,4 +1,6 @@
 from __future__ import annotations
+import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -24,6 +26,58 @@ def _run_demucs(song_path: Path, out_dir: Path, model: str, device: str) -> Path
     return out_dir / model / song_path.stem
 
 
+SEPARATIONS = ("demucs", "lead_backing")
+
+
+def _model_dir(config: Config) -> Path:
+    d = config.models.separator_model_dir
+    return Path(d).expanduser() if d else Path.home() / ".cache" / "audio-separator-models"
+
+
+def _run_karaoke(vocals_path: Path, out_dir: Path, model: str, model_dir: Path):
+    """Split a vocal stem into (lead, backing) with an audio-separator karaoke
+    model; return the two FLAC paths. The model's "Vocals" stem is the lead and
+    its "Instrumental" stem is everything else in the input, i.e. the backing
+    vocals when the input is already a vocal stem."""
+    if importlib.util.find_spec("audio_separator") is None:
+        raise RuntimeError(
+            "models.separation = \"lead_backing\" needs audio-separator: "
+            "pip install -e \".[lead]\"  (or set separation = \"demucs\")")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cli = Path(sys.executable).with_name("audio-separator")
+    subprocess.run(
+        [str(cli) if cli.exists() else "audio-separator", str(vocals_path),
+         "-m", model, "--output_format", "FLAC",
+         "--output_dir", str(out_dir), "--model_file_dir", str(model_dir),
+         # normalization only ever scales DOWN to this peak; 1.0 keeps the
+         # stems at their true level so backing mixes back in correctly.
+         "--normalization", "1.0",
+         "--custom_output_names", json.dumps({"Vocals": "lead", "Instrumental": "backing"})],
+        check=True,
+    )
+    lead, backing = out_dir / "lead.flac", out_dir / "backing.flac"
+    for f in (lead, backing):
+        if not f.exists():
+            raise RuntimeError(f"karaoke model produced no {f.name} in {out_dir}")
+    return lead, backing
+
+
+def _mix(a: Path, b: Path, out: Path) -> None:
+    """Write a + b (sample-wise, clipped) to out as PCM_16 FLAC."""
+    import numpy as np
+    import soundfile as sf
+    x, sr_a = sf.read(str(a))
+    y, sr_b = sf.read(str(b))
+    if sr_a != sr_b:
+        raise RuntimeError(f"cannot mix {a.name} ({sr_a} Hz) with {b.name} ({sr_b} Hz)")
+    if x.ndim == 1 and y.ndim == 2:  # mono + stereo: widen the mono one
+        x = np.repeat(x[:, None], y.shape[1], axis=1)
+    elif y.ndim == 1 and x.ndim == 2:
+        y = np.repeat(y[:, None], x.shape[1], axis=1)
+    m = min(len(x), len(y))
+    sf.write(str(out), np.clip(x[:m] + y[:m], -1.0, 1.0), sr_a, subtype="PCM_16")
+
+
 def _resolve_instrumental_source(src: str, workdir: Path) -> Path:
     """A supplied instrumental may be a local file or a URL (downloaded)."""
     from karaoke.acquire import is_url, _download_audio
@@ -35,12 +89,32 @@ def _resolve_instrumental_source(src: str, workdir: Path) -> Path:
 def separate(song: Path, instrumental_out: Path, vocals_out: Path,
              config: Config, supplied_instrumental: Optional[str] = None,
              no_extract_file: Optional[Path] = None) -> None:
-    """Stage 2: produce instrumental.flac and vocals.flac."""
+    """Stage 2: produce instrumental.flac and vocals.flac.
+
+    With models.separation = "lead_backing", vocals.flac is the lead vocal only
+    (what alignment and onset snapping read), backing.flac and vocals.all.flac
+    are written next to it, and the instrumental keeps the backing vocals."""
     song = Path(song)
+    mode = config.models.separation
+    if mode not in SEPARATIONS:
+        raise ValueError(f"[models] separation must be one of {SEPARATIONS}, got {mode!r}")
     with tempfile.TemporaryDirectory() as tmp:
         stem_dir = _run_demucs(song, Path(tmp),
                                config.models.demucs_model, config.models.device)
-        shutil.copyfile(stem_dir / "vocals.flac", vocals_out)
+        no_vocals = stem_dir / "no_vocals.flac"
+        if mode == "lead_backing":
+            print("[separate] splitting the vocal stem into lead + backing "
+                  f"({config.models.karaoke_model})")
+            lead, backing = _run_karaoke(stem_dir / "vocals.flac", Path(tmp) / "karaoke",
+                                         config.models.karaoke_model, _model_dir(config))
+            vocals_dir = Path(vocals_out).parent
+            shutil.copyfile(stem_dir / "vocals.flac", vocals_dir / "vocals.all.flac")
+            shutil.copyfile(backing, vocals_dir / "backing.flac")
+            shutil.copyfile(lead, vocals_out)
+            no_vocals = Path(tmp) / "instrumental_with_backing.flac"
+            _mix(stem_dir / "no_vocals.flac", backing, no_vocals)
+        else:
+            shutil.copyfile(stem_dir / "vocals.flac", vocals_out)
 
         nx_text = ""
         if no_extract_file is not None and Path(no_extract_file).exists():
@@ -54,7 +128,6 @@ def separate(song: Path, instrumental_out: Path, vocals_out: Path,
                       "used as-is).")
             return
 
-        no_vocals = stem_dir / "no_vocals.flac"
         if nx_text.strip():
             import soundfile as sf
             from karaoke import no_extract as nx

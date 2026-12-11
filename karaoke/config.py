@@ -97,6 +97,16 @@ class AudioConfig:
 @dataclass
 class ModelConfig:
     demucs_model: str = "htdemucs"
+    # "demucs" = vocals vs. everything else (chorus/backing vocals are removed
+    # with the lead). "lead_backing" = a second pass splits Demucs's vocal stem
+    # into lead and backing with a karaoke model (audio-separator): backing
+    # vocals stay in the instrumental and alignment runs on the lead only.
+    separation: str = "demucs"
+    # audio-separator model for the lead/backing pass (`audio-separator -l`
+    # lists the alternatives; look for "Karaoke").
+    karaoke_model: str = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
+    # Where audio-separator keeps downloaded weights ("" = ~/.cache/audio-separator-models).
+    separator_model_dir: str = ""
     device: str = "cuda"
     # "whisper" = Whisper ASR anchors + reconciliation against the known lyrics
     # (robust on repeated/screamed choruses); "mms" = single-pass CTC forced

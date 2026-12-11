@@ -39,3 +39,74 @@ def test_separate_uses_supplied_instrumental(tmp_path, monkeypatch):
                       supplied_instrumental=str(supplied))
     assert vocals.read_bytes() == b"v"
     assert instrumental.read_bytes() == b"SUP"
+
+
+def _lead_backing_cfg():
+    cfg = Config()
+    cfg.models.separation = "lead_backing"
+    return cfg
+
+
+def _fake_stems(sr=100, n=200):
+    """Fake _run_demucs / _run_karaoke writing constant-valued PCM_16 stems:
+    no_vocals 0.25, vocals 0.5 -> lead 0.25 + backing 0.25."""
+    import numpy as np
+    import soundfile as sf
+
+    def w(path, v):
+        sf.write(str(path), np.full((n, 2), v), sr, subtype="PCM_16")
+
+    def fake_demucs(song_path, out_dir, model, device):
+        d = Path(out_dir) / "demucs"; d.mkdir(parents=True)
+        w(d / "no_vocals.flac", 0.25); w(d / "vocals.flac", 0.5)
+        return d
+
+    def fake_karaoke(vocals_path, out_dir, model, model_dir):
+        out_dir.mkdir(parents=True)
+        w(out_dir / "lead.flac", 0.25); w(out_dir / "backing.flac", 0.25)
+        return out_dir / "lead.flac", out_dir / "backing.flac"
+    return fake_demucs, fake_karaoke
+
+
+def test_lead_backing_keeps_backing_in_instrumental(tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+    fake_demucs, fake_karaoke = _fake_stems()
+    monkeypatch.setattr(separate, "_run_demucs", fake_demucs)
+    monkeypatch.setattr(separate, "_run_karaoke", fake_karaoke)
+    song = tmp_path / "song.flac"; song.write_bytes(b"x")
+    instrumental, vocals = tmp_path / "instrumental.flac", tmp_path / "vocals.flac"
+
+    separate.separate(song, instrumental, vocals, _lead_backing_cfg())
+
+    def val(p):
+        return float(np.mean(sf.read(str(p))[0]))
+    assert val(instrumental) == 0.5          # no_vocals + backing
+    assert val(vocals) == 0.25               # lead only, for alignment
+    assert val(tmp_path / "backing.flac") == 0.25
+    assert val(tmp_path / "vocals.all.flac") == 0.5
+
+
+def test_lead_backing_with_supplied_instrumental_still_splits_lead(tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+    fake_demucs, fake_karaoke = _fake_stems()
+    monkeypatch.setattr(separate, "_run_demucs", fake_demucs)
+    monkeypatch.setattr(separate, "_run_karaoke", fake_karaoke)
+    supplied = tmp_path / "mine.wav"; supplied.write_bytes(b"SUP")
+    monkeypatch.setattr(separate, "_resolve_instrumental_source", lambda src, workdir: supplied)
+    song = tmp_path / "song.flac"; song.write_bytes(b"x")
+    instrumental, vocals = tmp_path / "instrumental.flac", tmp_path / "vocals.flac"
+
+    separate.separate(song, instrumental, vocals, _lead_backing_cfg(),
+                      supplied_instrumental=str(supplied))
+    assert instrumental.read_bytes() == b"SUP"
+    assert float(np.mean(sf.read(str(vocals))[0])) == 0.25
+
+
+def test_unknown_separation_mode_rejected(tmp_path):
+    import pytest
+    cfg = Config(); cfg.models.separation = "magic"
+    with pytest.raises(ValueError, match="separation"):
+        separate.separate(tmp_path / "song.flac", tmp_path / "i.flac",
+                          tmp_path / "v.flac", cfg)

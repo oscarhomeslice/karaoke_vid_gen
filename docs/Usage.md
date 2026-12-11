@@ -288,6 +288,13 @@ karaoke separate "Artist - Title" --instrumental "path-or-URL"   # supply your o
 
 - `--instrumental FILE|URL`
   - use a supplied instrumental as-is instead of separating.
+- **Keeping backing vocals / chorus**
+  - set `[models] separation = "lead_backing"` (needs `pip install -e ".[lead]"`)
+    and re-run with `--force`: a karaoke model splits the vocal stem into lead
+    and backing. The backing vocals stay in `instrumental.flac`, `vocals.flac`
+    becomes the lead alone (so alignment ignores the chorus), and
+    `backing.flac` + `vocals.all.flac` are kept for reference.
+  - see [Models → Lead / backing split](Models.md#lead--backing-split).
 - **No-extract intervals**
   - keep the original mix over chosen spans (echoes, spoken parts) instead of the
     vocals-removed audio: add a `no_extract.txt` and re-run this stage with

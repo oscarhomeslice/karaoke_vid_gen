@@ -21,6 +21,12 @@ class SongPaths:
     def instrumental(self) -> Path: return self.root / "instrumental.flac"
     @property
     def vocals(self) -> Path: return self.root / "vocals.flac"
+    # lead_backing separation only: vocals.flac then holds the lead alone;
+    # these keep the backing vocals and Demucs's full vocal stem.
+    @property
+    def backing(self) -> Path: return self.root / "backing.flac"
+    @property
+    def vocals_all(self) -> Path: return self.root / "vocals.all.flac"
     @property
     def lyrics_txt(self) -> Path: return self.root / "lyrics.txt"
     @property

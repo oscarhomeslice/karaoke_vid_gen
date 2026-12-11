@@ -31,6 +31,27 @@ instrumental.
 Where such an element sits in a lead-free span you can recover it
 with a [no-extract interval](Features.md#no-extract-intervals); but where it overlaps the lead vocal there is no clean way to keep only the hook.
 
+### Lead / backing split
+
+With `[models] separation = "lead_backing"` the Demucs vocal stem gets a second
+pass through a **karaoke model** run with
+[audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (default
+`mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt`, a Mel-band RoFormer
+trained to separate the lead singer from backing singers). Its lead stem becomes
+`vocals.flac`; its backing stem is mixed back into the Demucs instrumental. So
+the chorus and harmonies stay in the karaoke track, and alignment, onset
+snapping and `nudge` all work on the lead alone.
+
+- Cost: about one extra minute of processing per minute of audio on an
+  Apple-silicon CPU/MPS, plus a one-time ~900 MB model download into
+  `~/.cache/audio-separator-models` (`separator_model_dir`).
+- Limits: where lead and backing sing the same words in unison, or are mixed
+  identically, some lead can stay in the backing (and so in the instrumental)
+  or the reverse. Listen to `backing.flac` when a line sounds off. `no_extract`
+  spans still apply on top.
+- Other karaoke models (`audio-separator -l | grep -i karaoke`) can be set with
+  `karaoke_model`.
+
 ## Alignment — two approaches
 
 **Alignment** here means attaching a start/end time to each *already-known* lyric
