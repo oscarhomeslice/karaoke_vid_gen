@@ -6,7 +6,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from karaoke.config import Config  # noqa: E402
 from karaoke.timing import Line, Timing, Word  # noqa: E402
 from karaoke.webui import jobs  # noqa: E402
-from karaoke.webui.server import Edit, apply_timing_edits, create_app  # noqa: E402
+from karaoke.webui.server import (  # noqa: E402
+    Edit, LineWords, WordTime, apply_timing_edits, apply_word_edits, create_app, vocal_envelope)
 
 
 def _timing():
@@ -185,3 +186,78 @@ def test_set_unknown_theme_is_400(client):
     c, app, song = client
     r = c.post("/api/songs/Celtas Cortos - 20 de abril/theme", json={"theme": "nope"})
     assert r.status_code == 400
+
+
+def _words(line, *pairs):
+    return LineWords(line=line, words=[WordTime(start=a, end=b) for a, b in pairs])
+
+
+def test_apply_word_edits_sets_each_word_and_keeps_text():
+    out = apply_word_edits(_timing(), [_words(0, (1.0, 1.9), (1.9, 2.0))])
+    assert [(w.text, w.start, w.end) for w in out.lines[0].words] == [
+        ("hola", 1.0, 1.9), ("chata", 1.9, 2.0)]
+    assert out.lines[1] == _timing().lines[1]          # other lines untouched
+
+
+def test_apply_word_edits_keeps_bg_and_wrap():
+    t = Timing(lines=[Line(words=[Word("oh", 1.0, 1.5, bg=True), Word("yeah", 1.5, 2.0)], wrap=True)])
+    out = apply_word_edits(t, [_words(0, (1.0, 1.2), (1.2, 2.0))])
+    assert out.lines[0].wrap and out.lines[0].words[0].bg
+
+
+@pytest.mark.parametrize("edit", [
+    _words(9, (1.0, 2.0)),                       # no such line
+    _words(0, (1.0, 2.0)),                       # wrong word count
+    _words(0, (1.0, 0.9), (1.5, 2.0)),           # ends before it starts
+    _words(0, (1.5, 1.6), (1.2, 2.0)),           # starts before the word before
+])
+def test_apply_word_edits_rejects_bad_edits(edit):
+    with pytest.raises(ValueError):
+        apply_word_edits(_timing(), [edit])
+
+
+def test_detail_lists_words(client):
+    c, _, _ = client
+    d = c.get("/api/songs/Celtas Cortos - 20 de abril").json()
+    assert d["lines"][0]["words"] == [
+        {"text": "hola", "start": 1.0, "end": 1.4, "bg": False},
+        {"text": "chata", "start": 1.5, "end": 2.0, "bg": False}]
+    assert d["audio"] == {}
+
+
+def test_save_words_writes_backup_and_queues_render(client):
+    c, app, song = client
+    r = c.post("/api/songs/Celtas Cortos - 20 de abril/words",
+               json={"lines": [{"line": 1, "words": [{"start": 3.0, "end": 3.8},
+                                                      {"start": 3.8, "end": 4.0}]}]})
+    assert r.status_code == 200
+    saved = Timing.from_json((song / "timing.json").read_text(encoding="utf-8"))
+    assert [(w.start, w.end) for w in saved.lines[1].words] == [(3.0, 3.8), (3.8, 4.0)]
+    assert (song / "timing.json.bak").exists()
+    assert app.state.runner.latest_job(song.name).kind == "render"
+
+
+def test_save_words_refuses_overlap_without_writing(client):
+    c, _, song = client
+    before = (song / "timing.json").read_text(encoding="utf-8")
+    r = c.post("/api/songs/Celtas Cortos - 20 de abril/words",    # line 0 now runs into line 1
+               json={"lines": [{"line": 0, "words": [{"start": 1.0, "end": 1.5},
+                                                      {"start": 1.5, "end": 3.5}]}]})
+    assert r.status_code == 400
+    assert (song / "timing.json").read_text(encoding="utf-8") == before
+
+
+def test_audio_and_envelope(client):
+    np = pytest.importorskip("numpy")
+    sf = pytest.importorskip("soundfile")
+    c, _, song = client
+    sr = 8000
+    y = np.concatenate([np.zeros(sr), 0.5 * np.sin(np.arange(sr) * 0.3)]).astype("float32")
+    sf.write(song / "vocals.flac", y, sr)
+    r = c.get("/media/Celtas Cortos - 20 de abril/vocals")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/flac"
+    env = c.get("/api/songs/Celtas Cortos - 20 de abril/envelope").json()
+    assert env["hop"] == 0.02 and len(env["values"]) == 100
+    assert max(env["values"][:50]) == 0 and min(env["values"][55:]) > 50
+    assert vocal_envelope(song / "vocals.flac") == env["values"]
+    assert c.get("/api/songs/Celtas Cortos - 20 de abril").json()["audio"] == {"vocals": int((song / "vocals.flac").stat().st_mtime)}

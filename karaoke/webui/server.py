@@ -18,11 +18,13 @@ from karaoke import themes
 from karaoke.config import Config
 from karaoke.metadata import parse_folder_name
 from karaoke.paths import SongPaths
-from karaoke.timing import Timing
+from karaoke.timing import Line, Timing
 from karaoke.webui.jobs import JobRunner, folder_name, resolve_song
 
 STATIC = Path(__file__).parent / "static"
 VIDEOS = {"karaoke": "karaoke.mp4", "review": "karaoke.review.mp4"}
+AUDIO = {"song": "song.flac", "vocals": "vocals.flac"}   # for the word editor
+ENVELOPE_HOP = 0.02    # seconds per value of the vocal envelope the word editor draws
 AUDIO_EXTS = {".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".mp4",
               ".mov", ".webm", ".mkv"}
 
@@ -44,6 +46,21 @@ class ThemeIn(BaseModel):
 
 class TimingIn(BaseModel):
     edits: List[Edit]
+    render: bool = True
+
+
+class WordTime(BaseModel):
+    start: float
+    end: float
+
+
+class LineWords(BaseModel):
+    line: int
+    words: List[WordTime]
+
+
+class WordsIn(BaseModel):
+    lines: List[LineWords]
     render: bool = True
 
 
@@ -91,6 +108,47 @@ def apply_timing_edits(timing: Timing, edits: List[Edit], vocals: Path) -> Timin
     # A line moved earlier would otherwise overlap the one before it (or one
     # moved later the one after), which the render refuses: squeeze to fit.
     return nudge_mod.fit_neighbours(timing, [e.line for e in edits])
+
+
+def apply_word_edits(timing: Timing, edits: List[LineWords]) -> Timing:
+    """Set every word's start/end on the edited lines (from the word editor).
+    The words themselves never change: each edit must give one time pair per
+    word, in order, inside the line. Raises ValueError on a bad edit."""
+    lines = list(timing.lines)
+    for e in edits:
+        if not 0 <= e.line < len(lines):
+            raise ValueError(f"no line {e.line}")
+        old = lines[e.line].words
+        if len(e.words) != len(old):
+            raise ValueError(f"line {e.line} has {len(old)} words, got {len(e.words)} times")
+        prev = 0.0
+        for k, wt in enumerate(e.words):
+            if wt.start < 0 or wt.end < wt.start:
+                raise ValueError(f"'{old[k].text}' (line {e.line}) ends before it starts")
+            if wt.start < prev - 1e-6:
+                raise ValueError(f"'{old[k].text}' (line {e.line}) starts before the word before it")
+            prev = wt.start
+        lines[e.line] = Line(words=[w.retimed(round(wt.start, 3), round(wt.end, 3))
+                                    for w, wt in zip(old, e.words)],
+                             wrap=lines[e.line].wrap)
+    return Timing(lines=lines)
+
+
+def vocal_envelope(vocals: Path, hop: float = ENVELOPE_HOP) -> List[int]:
+    """Loudness of the vocal stem, one 0-100 value per ``hop`` seconds, so the
+    word editor can draw where the singer holds a note. Peak-normalised on a
+    square-root scale (quiet syllables stay visible)."""
+    import numpy as np
+    import soundfile as sf
+    y, sr = sf.read(str(vocals), dtype="float32", always_2d=True)
+    y = y.mean(axis=1)
+    n = max(1, int(round(hop * sr)))
+    frames = y[: len(y) // n * n].reshape(-1, n)
+    if not len(frames):
+        return []
+    env = np.sqrt(np.sqrt(np.mean(frames ** 2, axis=1)))
+    peak = float(np.percentile(env, 99.5)) or 1.0
+    return [int(v) for v in np.clip(env / peak * 100, 0, 100).round()]
 
 
 def order_errors(timing: Timing) -> List[str]:
@@ -184,7 +242,10 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
             try:
                 timing = Timing.from_json(sp.timing_json.read_text(encoding="utf-8"))
                 lines = [{"i": i, "start": round(ln.start, 3), "end": round(ln.end, 3),
-                          "text": ln.text, "wrap": ln.wrap}
+                          "text": ln.text, "wrap": ln.wrap,
+                          "words": [{"text": w.text, "start": round(w.start, 3),
+                                     "end": round(w.end, 3), "bg": w.bg}
+                                    for w in ln.words]}
                          for i, ln in enumerate(timing.lines)]
             except Exception:
                 lines = []
@@ -203,6 +264,8 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
             "lines": lines,
             "theme": themes.read(sp),
             "videos": videos,
+            "audio": {k: int(p.stat().st_mtime) for k, f in AUDIO.items()
+                      if (p := sp.root / f).exists()},
             "job": job.to_dict(runner.queue_position(job)) if job else None,
         }
 
@@ -247,6 +310,41 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
             submit(name, "render")
         return {"ok": True}
 
+    @app.post("/api/songs/{name}/words")
+    def save_words(name: str, body: WordsIn):
+        """Word-level timing from the word editor: every word of each edited
+        line gets the times given. Same backup / order check as save_timing."""
+        sp = song_or_404(name)
+        if runner.active_job(name):
+            raise HTTPException(409, "wait for the current job to finish")
+        if not sp.timing_json.exists():
+            raise HTTPException(400, "this song has no timing yet")
+        original = sp.timing_json.read_text(encoding="utf-8")
+        try:
+            timing = apply_word_edits(Timing.from_json(original), body.lines)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        problems = order_errors(timing)
+        if problems:
+            raise HTTPException(400, "Not saved: " + "; ".join(problems))
+        sp.timing_json.with_suffix(".json.bak").write_text(original, encoding="utf-8")
+        sp.timing_json.write_text(timing.to_json(), encoding="utf-8")
+        if body.render:
+            submit(name, "render")
+        return {"ok": True}
+
+    envelopes: dict = {}   # (song, vocals mtime) -> envelope, computed once
+
+    @app.get("/api/songs/{name}/envelope")
+    def envelope(name: str):
+        sp = song_or_404(name)
+        if not sp.vocals.exists():
+            raise HTTPException(404, "no vocal stem yet")
+        key = (name, sp.vocals.stat().st_mtime)
+        if key not in envelopes:
+            envelopes[key] = vocal_envelope(sp.vocals)
+        return {"hop": ENVELOPE_HOP, "values": envelopes[key]}
+
     @app.post("/api/songs/{name}/theme")
     def set_theme(name: str, body: ThemeIn):
         sp = song_or_404(name)
@@ -276,6 +374,8 @@ def create_app(cfg: Config, songs_dir: Path, *, start_worker: bool = True) -> Fa
     @app.get("/media/{name}/{kind}")
     def media(name: str, kind: str):
         sp = song_or_404(name)
+        if kind in AUDIO and (sp.root / AUDIO[kind]).exists():
+            return FileResponse(sp.root / AUDIO[kind], media_type="audio/flac")
         if kind not in VIDEOS or not (sp.root / VIDEOS[kind]).exists():
             raise HTTPException(404, "no such video")
         return FileResponse(sp.root / VIDEOS[kind], media_type="video/mp4")

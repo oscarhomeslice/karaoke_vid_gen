@@ -131,6 +131,25 @@
   .theme .pv { aspect-ratio: 16 / 9; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px; font-weight: 700; font-size: 12px; }
   .theme .nm { padding: 6px 9px; font-size: 12.5px; color: var(--muted); }
   .theme.on .nm { color: var(--text); }
+  /* word editor */
+  .stage { aspect-ratio: 16 / 9; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; padding: 0 28px; text-align: center; font-weight: 700; }
+  .stage .sl { font-size: 21px; line-height: 1.25; }
+  .stage .sl.act { font-size: 29px; }
+  .stage .w { -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .stage .none { color: var(--faint); font-weight: 400; font-size: 14px; }
+  .strip { position: relative; height: 140px; background: var(--bg); border-top: 1px solid var(--line); user-select: none; touch-action: none; overflow: hidden; cursor: text; }
+  .strip canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .wb { position: absolute; top: 34px; height: 70px; background: rgba(34, 211, 238, .14); border: 1px solid var(--accent-dim); border-radius: 6px; cursor: default; }
+  .wb span { position: absolute; left: 6px; right: 6px; top: 5px; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+  .wb.on { background: rgba(34, 211, 238, .30); border-color: var(--accent); }
+  .wb .h { position: absolute; top: -1px; bottom: -1px; width: 12px; cursor: ew-resize; z-index: 1; }
+  .wb .h.l { left: -6px; } .wb .h.r { right: -6px; }
+  .wb .h::after { content: ""; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: var(--accent); opacity: 0; }
+  .wb:hover .h::after, .wb .h.drag::after { opacity: 1; }
+  .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--warn); pointer-events: none; }
+  .wbar { border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .winfo { color: var(--muted); font-size: 12.5px; min-height: 18px; }
+  .ln.wedited .tm { color: var(--warn); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -161,6 +180,8 @@ let pollTimer = null;
 let lastVideoStamp = null;
 let themeList = null;      // /api/themes, fetched once
 let pickedTheme = null;    // theme tile selected on the song page
+let panel = "lines";       // right column: "lines" (move whole lines) or "words" (word editor)
+let wedits = new Map();    // line index -> [{start, end}] per word (word editor, unsaved)
 
 async function getThemes() {
   if (!themeList) { try { themeList = await api("/api/themes"); } catch { themeList = []; } }
@@ -207,7 +228,7 @@ function go(name) {
 function route() {
   const m = location.hash.match(/^#\/song\/(.+)$/);
   const name = m ? decodeURIComponent(m[1]) : null;
-  if (name !== current) { edits = new Map(); selLine = 0; tapMode = false; lastVideoStamp = null; videoKind = "review"; }
+  if (name !== current) { edits = new Map(); wedits = new Map(); selLine = 0; tapMode = false; lastVideoStamp = null; videoKind = "review"; panel = "lines"; W.env = null; }
   current = name;
   $("#newBtn").classList.toggle("active", !name);
   if (name) loadSong(true); else renderNew();
@@ -369,15 +390,17 @@ function updateSong() {
 
   // review area
   // Hide the player while a job runs: a render rewrites the files underneath it.
-  const hasVideo = !busy && !!(d.videos.review || d.videos.karaoke);
+  // The Words panel plays the song audio, which a render leaves alone: keep it up, and don't rebuild it.
+  const words = panel === "words";
+  const hasVideo = (words || !busy) && !!(d.videos.review || d.videos.karaoke);
   const stamp = JSON.stringify(d.videos);
-  if (hasVideo && (stamp !== lastVideoStamp || !$("#video"))) {
+  if (words ? hasVideo && !$("#lines") : hasVideo && (stamp !== lastVideoStamp || !$("#video"))) {
     lastVideoStamp = stamp;
     renderReview();
   } else if (!hasVideo) {
     $("#reviewArea").innerHTML = ""; lastVideoStamp = null;
   }
-  if ($("#saveEdits")) $("#saveEdits").disabled = busy || !edits.size;
+  if ($("#saveEdits")) $("#saveEdits").disabled = busy || !(panel === "words" ? wedits.size : edits.size);
   if ($("#saveLyrics")) $("#saveLyrics").disabled = busy;
   updateThemeBtn();
 
@@ -395,9 +418,12 @@ function renderReview() {
   const d = detail;
   const kinds = ["review", "karaoke"].filter(k => d.videos[k]);
   const kind = kinds.includes(videoKind) ? videoKind : kinds[0];   // don't overwrite the choice
+  const words = panel === "words";
+  const prev = $("#lines"), keep = prev ? prev.scrollTop : null;
   $("#reviewArea").innerHTML = `
     <div class="review">
       <div class="player">
+        ${words ? wordPlayerHtml() : `
         <video id="video" controls preload="auto" src="/media/${encodeURIComponent(d.name)}/${kind}?v=${d.videos[kind]}"></video>
         <div class="bar">
           <div class="seg" id="vidSeg">
@@ -405,25 +431,36 @@ function renderReview() {
             ${d.videos.karaoke ? `<button class="${kind === "karaoke" ? "on" : ""}" data-k="karaoke">Karaoke</button>` : ""}
           </div>
           <div class="keys"><kbd>Space</kbd> play / tap &nbsp; <kbd>↑</kbd><kbd>↓</kbd> line &nbsp; <kbd>[</kbd><kbd>]</kbd> nudge</div>
-        </div>
+        </div>`}
       </div>
       <div class="lines-card">
         <div class="lines-head">
-          <div class="left"><h2 style="margin:0">Lines</h2>
-            <label class="toggle ${tapMode ? "on" : ""}" id="tapLbl" title="While the video plays, press Space as each line starts"><input type="checkbox" id="tapChk" ${tapMode ? "checked" : ""}> Tap to time</label></div>
+          <div class="left">
+            <div class="seg" id="panelSeg" style="margin:0"><button class="${words ? "" : "on"}" data-p="lines" title="Move whole lines against the rendered video">Lines</button><button class="${words ? "on" : ""}" data-p="words" title="Time each word, with a live preview">Words</button></div>
+            ${words ? "" : `<label class="toggle ${tapMode ? "on" : ""}" id="tapLbl" title="While the video plays, press Space as each line starts"><input type="checkbox" id="tapChk" ${tapMode ? "checked" : ""}> Tap to time</label>`}</div>
           <div class="actions"><button class="btn small" id="discard">Discard</button><button class="btn small primary" id="saveEdits">Save and re-render</button></div>
         </div>
         <div class="pending-bar"><span id="pendingCount" class="hint" style="margin:0"></span></div>
         <div class="lines" id="lines"></div>
       </div>
     </div>`;
+  $("#panelSeg").querySelectorAll("button").forEach(b => b.onclick = () => switchPanel(b.dataset.p));
+  $("#discard").onclick = () => { if (words) { wedits.clear(); wordView(); } else edits.clear(); drawLines(); };
+  $("#saveEdits").onclick = words ? saveWords : saveEdits;
+  const restore = () => { const el = $("#lines"); if (keep != null) el.scrollTop = keep; else showLine(selLine); };
+  if (words) { wireWordPlayer(); drawLines(); restore(); return; }
   $("#vidSeg").querySelectorAll("button").forEach(b => b.onclick = () => { videoKind = b.dataset.k; lastVideoStamp = null; renderReview(); });
   $("#tapChk").onchange = e => { setTap(e.target.checked); };
-  $("#discard").onclick = () => { edits.clear(); drawLines(); };
-  $("#saveEdits").onclick = saveEdits;
   const v = $("#video");
   v.ontimeupdate = () => markNow(v.currentTime);
-  drawLines();
+  drawLines(); restore();
+}
+
+function switchPanel(p) {
+  if (p === panel) return;
+  if (p === "words" && edits.size) { toast("Save or discard the line changes first.", true); return; }
+  if (p === "lines" && wedits.size) { toast("Save or discard the word changes first.", true); return; }
+  panel = p; tapMode = false; lastVideoStamp = null; renderReview();
 }
 
 function setTap(on) {
@@ -438,14 +475,21 @@ const lineStart = ln => edits.has(ln.i) ? edits.get(ln.i).start : ln.start;
 function drawLines() {
   const el = $("#lines"); if (!el) return;
   const lines = detail.lines;
+  const words = panel === "words";
+  const keep = el.scrollTop;
   el.innerHTML = lines.map(ln => `
-    <div class="ln ${ln.wrap ? "wrap" : ""} ${edits.has(ln.i) ? "edited" : ""} ${ln.i === selLine ? "sel" : ""}" data-i="${ln.i}">
-      <button class="tm" title="Jump here">${fmt(lineStart(ln))}</button>
+    <div class="ln ${ln.wrap ? "wrap" : ""} ${edits.has(ln.i) ? "edited" : ""} ${wedits.has(ln.i) ? "wedited" : ""} ${ln.i === selLine ? "sel" : ""}" data-i="${ln.i}">
+      <button class="tm" title="Jump here">${fmt(words ? wSpan(ln.i)[0] : lineStart(ln))}</button>
       <div class="txt">${esc(ln.text)}</div>
-      <div class="ops"><button data-op="-" title="0.1 s earlier">−</button><button data-op="+" title="0.1 s later">+</button><button data-op="here" title="Start this line at the current video time">⏱ here</button></div>
+      ${words ? "<div></div>" : `<div class="ops"><button data-op="-" title="0.1 s earlier">−</button><button data-op="+" title="0.1 s later">+</button><button data-op="here" title="Start this line at the current video time">⏱ here</button></div>`}
     </div>`).join("");
   el.querySelectorAll(".ln").forEach(row => {
     const i = +row.dataset.i;
+    if (words) {
+      row.querySelector(".tm").onclick = () => { wSelect(i, true); wPlayLine(); };
+      row.querySelector(".txt").onclick = () => wSelect(i, true);
+      return;
+    }
     row.querySelector(".tm").onclick = () => { select(i); seek(lineStart(lines[i]) - 0.6); };
     row.querySelector(".txt").onclick = () => select(i);
     row.querySelectorAll(".ops button").forEach(b => b.onclick = ev => {
@@ -454,12 +498,15 @@ function drawLines() {
       else nudge(i, b.dataset.op === "+" ? 0.1 : -0.1);
     });
   });
-  const n = edits.size;
-  $("#pendingCount").innerHTML = n ? `<span class="count">${n} line${n > 1 ? "s" : ""} changed</span>` : "Click a time to jump. Fix a line with −, + or ⏱.";
+  el.scrollTop = keep;
+  const n = words ? wedits.size : edits.size;
+  $("#pendingCount").innerHTML = n ? `<span class="count">${n} line${n > 1 ? "s" : ""} changed</span>`
+    : words ? "Click a line to edit its words. Click its time to play it." : "Click a time to jump. Fix a line with −, + or ⏱.";
   const busy = detail.job && ["queued", "running"].includes(detail.job.status);
   $("#saveEdits").disabled = busy || !n;
   $("#discard").disabled = !n;
   const v = $("#video"); if (v) markNow(v.currentTime);
+  if (words) wMarkNow();
 }
 
 function videoTime() { const v = $("#video"); return v ? v.currentTime : 0; }
@@ -467,7 +514,17 @@ function seek(t) { const v = $("#video"); if (v) { v.currentTime = Math.max(0, t
 function select(i, scroll) {
   selLine = Math.max(0, Math.min(detail.lines.length - 1, i));
   document.querySelectorAll(".ln").forEach(r => r.classList.toggle("sel", +r.dataset.i === selLine));
-  if (scroll) document.querySelector(`.ln[data-i="${selLine}"]`)?.scrollIntoView({block: "nearest"});
+  if (scroll) showLine(selLine);
+}
+// Bring a line into view by scrolling the line list only (scrollIntoView would move the page too).
+// Leaves the list alone while the line is comfortably visible; otherwise puts it a third of the way down.
+function showLine(i) {
+  const list = $("#lines"), row = list && list.querySelector(`.ln[data-i="${i}"]`);
+  if (!row) return;
+  const top = row.offsetTop - list.offsetTop, h = row.offsetHeight, view = list.clientHeight;
+  const margin = Math.min(2 * h, view / 4);
+  if (top < list.scrollTop + margin || top + h > list.scrollTop + view - margin)
+    list.scrollTop = Math.max(0, top - view / 3);
 }
 function setStart(i, t, snap) {
   edits.set(i, {start: Math.max(0, +t.toFixed(3)), snap});
@@ -517,8 +574,11 @@ async function runAction(action) {
 
 /* ---------- keyboard ---------- */
 document.addEventListener("keydown", e => {
-  if (!detail || !$("#video")) return;
-  if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+  if (!detail) return;
+  const ae = document.activeElement;
+  if (ae?.tagName === "TEXTAREA" || (ae?.tagName === "INPUT" && ae.type !== "checkbox")) return;
+  if (panel === "words" && $("#wAudio")) { ae?.blur?.(); wordKey(e); return; }
+  if (!$("#video")) return;
   const v = $("#video");
   if (e.code === "Space") {
     e.preventDefault();
@@ -529,6 +589,309 @@ document.addEventListener("keydown", e => {
   else if (e.key === "[") nudge(selLine, -0.1);
   else if (e.key === "]") nudge(selLine, 0.1);
 });
+
+/* ---------- word editor ----------
+   Edits word start/end times with a live preview: the song plays in an <audio>
+   element and the highlight is drawn from the (edited) timing every frame, so
+   a change shows at once; only Save re-renders the video. */
+const MIN_WORD = 0.05;                        // shortest word the editor allows
+const W = {env: null, view: [0, 1], loop: false, tap: false, tapIdx: 0,
+           drag: null, src: "song", rate: 1, raf: 0};
+
+const wWords = i => wedits.get(i) || detail.lines[i].words;
+function wSpan(i) {
+  const ws = wWords(i);
+  return [Math.min(...ws.map(w => w.start)), Math.max(...ws.map(w => w.end))];
+}
+const wPrevEnd = i => i > 0 ? wSpan(i - 1)[1] : 0;
+const wNextStart = i => i + 1 < detail.lines.length ? wSpan(i + 1)[0] : Infinity;
+function wEditable(i) {
+  if (!wedits.has(i)) wedits.set(i, detail.lines[i].words.map(w => ({start: w.start, end: w.end})));
+  return wedits.get(i);
+}
+
+function wordPlayerHtml() {
+  const d = detail;
+  if (!d.audio || !d.audio.song) return `<div class="placeholder">This song has no audio file to play.</div>`;
+  const seg = (id, items, on) => `<div class="seg" id="${id}" style="margin:0">${items.map(([k, label]) =>
+    `<button class="${String(k) === String(on) ? "on" : ""}" data-k="${k}">${label}</button>`).join("")}</div>`;
+  return `
+    <div class="stage" id="stage"></div>
+    <div class="bar wbar">
+      <div class="actions">
+        <button class="btn small" id="wPlay" title="Play the selected line (Enter)">▶ Play line</button>
+        <label class="toggle ${W.loop ? "on" : ""}" id="wLoopLbl" title="Keep repeating the selected line (L)"><input type="checkbox" id="wLoop" ${W.loop ? "checked" : ""}> Loop</label>
+        <label class="toggle ${W.tap ? "on" : ""}" id="wTapLbl" title="While it plays, press Space as each word starts, and once more when the last word ends"><input type="checkbox" id="wTap" ${W.tap ? "checked" : ""}> Tap words</label>
+      </div>
+      <div class="actions">
+        ${seg("wRate", [[1, "1×"], [0.75, "0.75×"], [0.5, "0.5×"]], W.rate)}
+        ${d.audio.vocals ? seg("wSrc", [["song", "Mix"], ["vocals", "Vocals"]], W.src) : ""}
+      </div>
+    </div>
+    <div class="strip" id="strip"><canvas id="wEnv"></canvas><div id="wBlocks"></div><div class="playhead" id="playhead"></div></div>
+    <div class="bar"><span class="winfo" id="wInfo"></span>
+      <div class="keys"><kbd>Enter</kbd> play line &nbsp; <kbd>Space</kbd> pause / tap &nbsp; <kbd>↑</kbd><kbd>↓</kbd> line &nbsp; <kbd>L</kbd> loop</div></div>
+    <audio id="wAudio" preload="auto" src="/media/${encodeURIComponent(d.name)}/${W.src}?v=${d.audio[W.src] || d.audio.song}"></audio>`;
+}
+
+function wireWordPlayer() {
+  const a = $("#wAudio"); if (!a) return;
+  a.playbackRate = W.rate;
+  $("#wPlay").onclick = wPlayLine;
+  $("#wLoop").onchange = e => { W.loop = e.target.checked; $("#wLoopLbl").classList.toggle("on", W.loop); };
+  $("#wTap").onchange = e => { W.tap = e.target.checked; W.tapIdx = 0; $("#wTapLbl").classList.toggle("on", W.tap); wInfo(); };
+  $("#wRate").querySelectorAll("button").forEach(b => b.onclick = () => {
+    W.rate = +b.dataset.k; a.playbackRate = W.rate;
+    $("#wRate").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+  });
+  const src = $("#wSrc");
+  if (src) src.querySelectorAll("button").forEach(b => b.onclick = () => {
+    if (b.dataset.k === W.src) return;
+    const t = a.currentTime, playing = !a.paused;
+    W.src = b.dataset.k;
+    a.src = `/media/${encodeURIComponent(detail.name)}/${W.src}?v=${detail.audio[W.src]}`;
+    a.playbackRate = W.rate;
+    a.addEventListener("loadedmetadata", () => { a.currentTime = t; if (playing) a.play(); }, {once: true});
+    src.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+  });
+  a.onseeked = a.onpause = () => wFrame();
+  $("#strip").onpointerdown = e => {
+    if (e.target.closest(".wb")) return;
+    const r = $("#strip").getBoundingClientRect();
+    a.currentTime = Math.max(0, W.view[0] + (e.clientX - r.left) / r.width * (W.view[1] - W.view[0]));
+  };
+  if (!W.env) api(`/api/songs/${encodeURIComponent(detail.name)}/envelope`)
+    .then(env => { W.env = env; wordView(); }).catch(() => {});
+  selLine = Math.min(selLine, detail.lines.length - 1);
+  wordView();
+  cancelAnimationFrame(W.raf);
+  const loop = () => {
+    if (!$("#wAudio")) return;               // view left: stop
+    if (!a.paused) wFrame();
+    W.raf = requestAnimationFrame(loop);
+  };
+  W.raf = requestAnimationFrame(loop);
+}
+
+// Selected line changed (or its words): fit the strip to it and redraw.
+function wordView() {
+  if (!$("#strip")) return;
+  const [s, e] = wSpan(selLine);
+  const pad = Math.max(0.5, (e - s) * 0.12);
+  W.view = [Math.max(0, s - pad), e + pad];
+  wDrawEnv(); wDrawBlocks(); wFrame(); wInfo();
+}
+
+function wSelect(i, scroll) {
+  const n = Math.max(0, Math.min(detail.lines.length - 1, i));
+  if (n !== selLine) W.tapIdx = 0;
+  selLine = n;
+  document.querySelectorAll(".ln").forEach(r => r.classList.toggle("sel", +r.dataset.i === selLine));
+  if (scroll) showLine(selLine);
+  wordView();
+}
+
+// The selected line plus a second of run-up and a little tail.
+function wLoopRange() { const [s, e] = wSpan(selLine); return [Math.max(0, s - 1.0), e + 0.5]; }
+
+function wPlayLine() {
+  const a = $("#wAudio"); if (!a) return;
+  W.tapIdx = 0;
+  a.currentTime = wLoopRange()[0]; a.play();
+}
+
+const wX = t => (t - W.view[0]) / (W.view[1] - W.view[0]) * 100;   // percent across the strip
+
+function wDrawEnv() {
+  const c = $("#wEnv"); if (!c) return;
+  const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  const g = c.getContext("2d"); g.clearRect(0, 0, c.width, c.height);
+  const [v0, v1] = W.view, span = v1 - v0, px = t => (t - v0) / span * c.width;
+  // outside the room this line has (the neighbouring lines' words)
+  g.fillStyle = "rgba(255,255,255,.035)";
+  const lo = wPrevEnd(selLine), hi = wNextStart(selLine);
+  if (lo > v0) g.fillRect(0, 0, px(lo), c.height);
+  if (hi < v1) g.fillRect(px(hi), 0, c.width - px(hi), c.height);
+  // vocal loudness: where a note is held you see one long hump
+  if (W.env) {
+    const {hop, values} = W.env, base = c.height - 6 * dpr, h = c.height - 40 * dpr;
+    g.fillStyle = "rgba(139,151,166,.42)";
+    for (let x = 0; x < c.width; x++) {
+      const t = v0 + x / c.width * span, k = Math.floor(t / hop);
+      const v = values[k] || 0;
+      if (v) g.fillRect(x, base - v / 100 * h, 1, v / 100 * h);
+    }
+  }
+  // second ticks
+  g.fillStyle = "rgba(139,151,166,.7)"; g.font = `${11 * dpr}px ui-monospace, Menlo, monospace`;
+  const step = span > 12 ? 2 : span > 5 ? 1 : 0.5;
+  for (let t = Math.ceil(v0 / step) * step; t < v1; t += step) {
+    const x = px(t); g.fillRect(x, 0, 1, 6 * dpr);
+    g.fillText(step < 1 ? fmt(t).slice(0, -1) : fmt(t).slice(0, -3), x + 3 * dpr, 16 * dpr);
+  }
+}
+
+function wDrawBlocks() {
+  const el = $("#wBlocks"); if (!el) return;
+  const ws = wWords(selLine), txt = detail.lines[selLine].words;
+  el.innerHTML = ws.map((w, k) => `<div class="wb" data-k="${k}" style="left:${wX(w.start)}%;width:${Math.max(0, wX(w.end) - wX(w.start))}%"
+      title="${esc(txt[k].text)}"><span>${esc(txt[k].text)}</span><i class="h l" data-side="l"></i><i class="h r" data-side="r"></i></div>`).join("");
+  el.querySelectorAll(".h").forEach(h => h.onpointerdown = wDragStart);
+  el.querySelectorAll(".wb").forEach(b => {
+    b.onpointerenter = () => wInfo(+b.dataset.k);
+    b.onpointerleave = () => { if (!W.drag) wInfo(); };
+  });
+}
+
+function wInfo(k) {
+  const el = $("#wInfo"); if (!el) return;
+  if (k == null) {
+    el.textContent = W.tap ? "Tap words: press Space as each word starts, and once more when the last word ends."
+      : "Drag a word's edge to move where it starts or ends. Touching edges move together; hold Alt to pull them apart.";
+    return;
+  }
+  const w = wWords(selLine)[k];
+  el.textContent = `“${detail.lines[selLine].words[k].text}”  ${fmt(w.start)} → ${fmt(w.end)}  ·  ${(w.end - w.start).toFixed(2)} s`;
+}
+
+function wDragStart(e) {
+  e.preventDefault(); e.stopPropagation();
+  const k = +e.target.closest(".wb").dataset.k, side = e.target.dataset.side;
+  const ws = wEditable(selLine);
+  const nb = side === "l" ? ws[k - 1] : ws[k + 1];
+  const linked = !e.altKey && !!nb && Math.abs(side === "l" ? nb.end - ws[k].start : nb.start - ws[k].end) < 0.03;
+  W.drag = {k, side, linked};
+  e.target.classList.add("drag");
+  const r = $("#strip").getBoundingClientRect();
+  const move = ev => {
+    const t = W.view[0] + (ev.clientX - r.left) / r.width * (W.view[1] - W.view[0]);
+    wMoveEdge(ws, k, side, linked, t);
+    wDrawBlocks(); wInfo(k); wFrame();
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+    W.drag = null; drawLines();
+    const [s, e2] = wSpan(selLine);
+    if (s < W.view[0] || e2 > W.view[1]) wordView(); else wDrawEnv();
+  };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+}
+
+function wMoveEdge(ws, k, side, linked, t) {
+  const n = ws.length, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  if (side === "l") {
+    const lo = k === 0 ? wPrevEnd(selLine) : linked ? ws[k - 1].start + MIN_WORD : ws[k - 1].end;
+    t = clamp(t, lo, ws[k].end - MIN_WORD);
+    ws[k].start = +t.toFixed(3);
+    if (linked) ws[k - 1].end = ws[k].start;
+  } else {
+    const hi = k === n - 1 ? wNextStart(selLine) : linked ? ws[k + 1].end - MIN_WORD : ws[k + 1].start;
+    t = clamp(t, ws[k].start + MIN_WORD, hi);
+    ws[k].end = +t.toFixed(3);
+    if (linked) ws[k + 1].start = ws[k].end;
+  }
+}
+
+// Keep a line's words in order with room to sing after a tap moved one of them.
+function wTidy(ws, lo, hi) {
+  const n = ws.length;
+  for (let k = 0; k < n; k++) ws[k].start = Math.max(ws[k].start, k ? ws[k - 1].start + MIN_WORD : lo);
+  ws[n - 1].start = Math.min(ws[n - 1].start, hi - MIN_WORD);
+  for (let k = n - 2; k >= 0; k--) ws[k].start = Math.min(ws[k].start, ws[k + 1].start - MIN_WORD);
+  for (let k = 0; k < n; k++) {
+    const cap = k + 1 < n ? ws[k + 1].start : hi;
+    ws[k].end = Math.min(Math.max(ws[k].end, ws[k].start + MIN_WORD), cap);
+    ws[k].start = +ws[k].start.toFixed(3); ws[k].end = +ws[k].end.toFixed(3);
+  }
+}
+
+function wTap(t) {
+  const ws = wEditable(selLine), n = ws.length, i = W.tapIdx;
+  if (i > n) return;
+  if (i < n) { ws[i].start = t; if (i > 0) ws[i - 1].end = t; }
+  else ws[n - 1].end = t;
+  W.tapIdx++;
+  wTidy(ws, wPrevEnd(selLine), wNextStart(selLine));
+  wDrawBlocks(); drawLines(); wInfo(Math.min(i, n - 1));
+  if (W.tapIdx > n && !W.loop) { wSelect(selLine + 1, true); }   // line done: on to the next
+}
+
+// One frame of the live preview: highlight, playhead, active word, loop.
+function wFrame() {
+  const a = $("#wAudio"); if (!a) return;
+  let t = a.currentTime;
+  if (W.loop && !a.paused && !W.drag) {
+    const [from, to] = wLoopRange();
+    if (t >= to || t < from - 2) { a.currentTime = t = from; W.tapIdx = 0; }
+  }
+  // follow the song through the lines when not looping or tapping
+  if (!a.paused && !W.loop && !W.tap && !W.drag) {
+    const act = wActive(t);
+    if (act >= 0 && act !== selLine) wSelect(act, true);
+  }
+  const ph = $("#playhead");
+  if (ph) { const x = wX(t); ph.style.left = x + "%"; ph.hidden = x < 0 || x > 100; }
+  document.querySelectorAll("#wBlocks .wb").forEach((b, k) => {
+    const w = wWords(selLine)[k]; b.classList.toggle("on", t >= w.start && t < w.end);
+  });
+  wStage(t); wMarkNow(t);
+}
+
+function wActive(t) {
+  let act = -1;
+  for (let i = 0; i < detail.lines.length; i++) if (wSpan(i)[0] <= t + 0.05) act = i;
+  return act;
+}
+function wMarkNow(t) {
+  const a = $("#wAudio"); if (!a) return;
+  const act = wActive(t ?? a.currentTime);
+  document.querySelectorAll(".ln").forEach(r => r.classList.toggle("now", +r.dataset.i === act));
+}
+
+function wStage(t) {
+  const el = $("#stage"); if (!el) return;
+  const th = (themeList || []).find(x => x.name === detail.theme)?.colors
+    || {background: "#000", fill_color: "#22d3ee", base_color: "#fff", past_color: "#666", upcoming_color: "#aaa"};
+  el.style.background = th.background;
+  const act = wActive(t);
+  if (act < 0) { el.innerHTML = `<div class="none">The singing starts at ${fmt(wSpan(0)[0])}</div>`; return; }
+  const line = i => {
+    if (i < 0 || i >= detail.lines.length) return "";
+    const ws = wWords(i), txt = detail.lines[i].words;
+    if (i !== act) return `<div class="sl" style="color:${i < act ? th.past_color : th.upcoming_color}">${esc(detail.lines[i].text)}</div>`;
+    return `<div class="sl act">${ws.map((w, k) => {
+      const f = w.end <= w.start ? (t >= w.start ? 1 : 0) : Math.max(0, Math.min(1, (t - w.start) / (w.end - w.start)));
+      const p = (f * 100).toFixed(1);
+      return `<span class="w" style="background-image:linear-gradient(90deg, ${th.fill_color} ${p}%, ${th.base_color} ${p}%)">${esc(txt[k].text)}</span>`;
+    }).join(" ")}</div>`;
+  };
+  el.innerHTML = line(act - 1) + line(act) + line(act + 1) + line(act + 2);
+}
+
+function wordKey(e) {
+  const a = $("#wAudio");
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (W.tap && !a.paused) wTap(a.currentTime);
+    else a.paused ? a.play() : a.pause();
+  } else if (e.key === "Enter") { e.preventDefault(); wPlayLine(); }
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    wSelect(selLine + (e.key === "ArrowDown" ? 1 : -1), true);
+    if (!a.paused && W.loop) wPlayLine();
+  } else if (e.key === "l" || e.key === "L") { const c = $("#wLoop"); c.checked = !c.checked; c.onchange({target: c}); }
+}
+
+async function saveWords() {
+  const body = {lines: [...wedits].map(([line, ws]) => ({line, words: ws.map(w => ({start: w.start, end: w.end}))})), render: true};
+  try {
+    await postJSON(`/api/songs/${encodeURIComponent(current)}/words`, body);
+    wedits.clear(); toast("Saved. Re-rendering…");
+    await loadSong(false);                  // refresh in place: the editor stays where it is
+    if (panel === "words" && $("#lines")) { drawLines(); wordView(); }
+  } catch (e) { toast(e.message, true); }
+}
 
 route();
 </script>
