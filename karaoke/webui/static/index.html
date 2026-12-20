@@ -654,7 +654,8 @@ function wireWordPlayer() {
     a.addEventListener("loadedmetadata", () => { a.currentTime = t; if (playing) a.play(); }, {once: true});
     src.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
   });
-  a.onseeked = a.onpause = () => wFrame();
+  a.onseeked = () => wFrame();
+  a.onpause = () => { W.one = false; wFrame(); };   // Space after a pause plays freely and follows along
   $("#strip").onpointerdown = e => {
     if (e.target.closest(".wb")) return;
     const r = $("#strip").getBoundingClientRect();
@@ -691,12 +692,16 @@ function wSelect(i, scroll) {
   wordView();
 }
 
-// The selected line plus a second of run-up and a little tail.
-function wLoopRange() { const [s, e] = wSpan(selLine); return [Math.max(0, s - 1.0), e + 0.5]; }
+// The selected line plus a run-up and a little tail. The run-up is up to a second but stops where the
+// previous line's singing ends, except for a short 0.3 s lead-in so the first word isn't clipped.
+function wLoopRange() {
+  const [s, e] = wSpan(selLine);
+  return [Math.max(0, Math.min(s - 0.3, Math.max(s - 1.0, wPrevEnd(selLine)))), e + 0.5];
+}
 
 function wPlayLine() {
   const a = $("#wAudio"); if (!a) return;
-  W.tapIdx = 0;
+  W.tapIdx = 0; W.one = true;              // playing one line: stay on it, stop after it
   a.currentTime = wLoopRange()[0]; a.play();
 }
 
@@ -824,9 +829,10 @@ function wFrame() {
   if (W.loop && !a.paused && !W.drag) {
     const [from, to] = wLoopRange();
     if (t >= to || t < from - 2) { a.currentTime = t = from; W.tapIdx = 0; }
-  }
+  } else if (W.one && !a.paused && !W.drag && t >= wLoopRange()[1]) a.pause();
   // follow the song through the lines when not looping or tapping
-  if (!a.paused && !W.loop && !W.tap && !W.drag) {
+  if (!a.paused && !W.loop && !W.tap && !W.one && !W.drag) {
+
     const act = wActive(t);
     if (act >= 0 && act !== selLine) wSelect(act, true);
   }
@@ -879,7 +885,7 @@ function wordKey(e) {
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     wSelect(selLine + (e.key === "ArrowDown" ? 1 : -1), true);
-    if (!a.paused && W.loop) wPlayLine();
+    if (!a.paused && (W.loop || W.one)) wPlayLine();
   } else if (e.key === "l" || e.key === "L") { const c = $("#wLoop"); c.checked = !c.checked; c.onchange({target: c}); }
 }
 
