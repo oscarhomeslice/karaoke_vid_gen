@@ -23,7 +23,8 @@ dependencies = [
 dev = ["pytest", "httpx"]
 # Local web UI (`karaoke ui`).
 ui = ["fastapi", "uvicorn", "python-multipart"]
-# Lead/backing vocal split (`[models] separation = "lead_backing"`). On an
+# audio-separator: RoFormer separation (`[models] separation = "roformer"`, the
+# default) and the lead/backing vocal split ("lead_backing"). On an
 # NVIDIA GPU use audio-separator[gpu] instead of [cpu]. audioread is listed
 # because audio-separator imports it but librosa 1.x no longer pulls it in.
 lead = ["audio-separator[cpu]", "audioread"]

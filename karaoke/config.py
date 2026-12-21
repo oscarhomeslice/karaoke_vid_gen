@@ -97,11 +97,17 @@ class AudioConfig:
 @dataclass
 class ModelConfig:
     demucs_model: str = "htdemucs"
-    # "demucs" = vocals vs. everything else (chorus/backing vocals are removed
-    # with the lead). "lead_backing" = a second pass splits Demucs's vocal stem
+    # "roformer" = vocals vs. everything else with one audio-separator model
+    # (separator_model); it masks the vocals out of the mix, so solo instruments
+    # keep their sound (needs pip install -e ".[lead]").
+    # "demucs" = the same split with Demucs two-stems, which rebuilds the band
+    # from drum/bass/other stems (warbles on a bare acoustic guitar).
+    # "lead_backing" = Demucs, then a second pass splits its vocal stem
     # into lead and backing with a karaoke model (audio-separator): backing
     # vocals stay in the instrumental and alignment runs on the lead only.
-    separation: str = "demucs"
+    separation: str = "roformer"
+    # audio-separator model for separation = "roformer".
+    separator_model: str = "melband_roformer_inst_v2.ckpt"
     # audio-separator model for the lead/backing pass (`audio-separator -l`
     # lists the alternatives; look for "Karaoke").
     karaoke_model: str = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"

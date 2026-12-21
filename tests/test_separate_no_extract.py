@@ -6,7 +6,9 @@ from karaoke.config import Config
 
 
 def _cfg():
-    return Config.load(Path("missing.toml"))
+    cfg = Config.load(Path("missing.toml"))
+    cfg.models.separation = "demucs"   # these tests stub out _run_demucs
+    return cfg
 
 
 def _write(path, data, sr=100):

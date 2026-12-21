@@ -3,6 +3,34 @@ import karaoke.separate as separate
 from karaoke.config import Config
 
 
+def _demucs_cfg():
+    cfg = Config()
+    cfg.models.separation = "demucs"
+    return cfg
+
+
+def test_default_separation_is_roformer_and_places_stems(tmp_path, monkeypatch):
+    song = tmp_path / "song.flac"; song.write_bytes(b"x")
+    instrumental, vocals = tmp_path / "instrumental.flac", tmp_path / "vocals.flac"
+    seen = {}
+
+    def fake_roformer(song_path, out_dir, model, model_dir):
+        seen["model"] = model
+        out_dir.mkdir(parents=True)
+        (out_dir / "vocals.flac").write_bytes(b"v"); (out_dir / "no_vocals.flac").write_bytes(b"n")
+        return out_dir / "vocals.flac", out_dir / "no_vocals.flac"
+
+    def no_demucs(*a, **k):
+        raise AssertionError("demucs must not run in roformer mode")
+    monkeypatch.setattr(separate, "_run_roformer", fake_roformer)
+    monkeypatch.setattr(separate, "_run_demucs", no_demucs)
+
+    separate.separate(song, instrumental, vocals, Config())
+    assert seen["model"] == "melband_roformer_inst_v2.ckpt"
+    assert vocals.read_bytes() == b"v"
+    assert instrumental.read_bytes() == b"n"
+
+
 def test_separate_runs_demucs_and_places_stems(tmp_path, monkeypatch):
     song = tmp_path / "song.wav"; song.write_bytes(b"x")
     instrumental = tmp_path / "instrumental.wav"
@@ -16,7 +44,7 @@ def test_separate_runs_demucs_and_places_stems(tmp_path, monkeypatch):
         return stem_dir
     monkeypatch.setattr(separate, "_run_demucs", fake_run_demucs)
 
-    separate.separate(song, instrumental, vocals, Config())
+    separate.separate(song, instrumental, vocals, _demucs_cfg())
     assert vocals.read_bytes() == b"v"
     assert instrumental.read_bytes() == b"n"
 
@@ -35,7 +63,7 @@ def test_separate_uses_supplied_instrumental(tmp_path, monkeypatch):
     monkeypatch.setattr(separate, "_resolve_instrumental_source",
                         lambda src, workdir: supplied)
 
-    separate.separate(song, instrumental, vocals, Config(),
+    separate.separate(song, instrumental, vocals, _demucs_cfg(),
                       supplied_instrumental=str(supplied))
     assert vocals.read_bytes() == b"v"
     assert instrumental.read_bytes() == b"SUP"

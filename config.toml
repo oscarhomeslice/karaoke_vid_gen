@@ -61,11 +61,14 @@ realign_search_margin_seconds = 1.0
 
 [models]
 demucs_model = "htdemucs"
-# separation: "demucs" (all vocals removed, chorus included) or "lead_backing"
+# separation: "roformer" (default: all vocals removed with separator_model, an
+# audio-separator RoFormer that keeps solo instruments clean; needs
+# pip install -e ".[lead]"), "demucs" (all vocals removed, chorus included) or "lead_backing"
 # (second pass with a karaoke model: backing/chorus vocals stay in the
 # instrumental, alignment runs on the lead only; needs pip install -e ".[lead]").
 # Switching modes: re-run `separate --force` for each song.
-separation = "demucs"
+separation = "roformer"
+separator_model = "melband_roformer_inst_v2.ckpt"
 device = "cpu"
 # aligner: "whisper" (Whisper ASR + reconciliation, robust on choruses) or "mms" (single-pass CTC)
 aligner = "whisper"
