@@ -96,15 +96,17 @@ def apply_timing_edits(timing: Timing, edits: List[Edit], vocals: Path) -> Timin
     vocal stem first, exactly like `karaoke nudge --shift`; plain nudges are
     applied as given."""
     from karaoke import nudge as nudge_mod
+    from karaoke.onsets import load_env, snap_to_onset
+    env = None   # the vocal stem, decoded once per save (not once per tapped line)
     for e in edits:
         if not 0 <= e.line < len(timing.lines):
             raise ValueError(f"no line {e.line}")
         start = max(0.0, e.start)
         if e.snap and vocals.exists():
-            timing = nudge_mod.apply_edits(timing, vocals, [("shift", e.line, start)],
-                                           snap=True)
-        else:
-            timing = nudge_mod.shift_line(timing, e.line, start)
+            if env is None:
+                env = load_env(vocals)
+            start = snap_to_onset(env[0], env[1], start, env[2], window=0.75)
+        timing = nudge_mod.shift_line(timing, e.line, start)
     # A line moved earlier would otherwise overlap the one before it (or one
     # moved later the one after), which the render refuses: squeeze to fit.
     return nudge_mod.fit_neighbours(timing, [e.line for e in edits])
